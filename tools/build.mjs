@@ -161,7 +161,7 @@ async function main() {
   ].join('; ');
   html = html.replace('__CSP__', csp);
 
-  const version = rules.meta.hashSha256.slice(0, 12);
+  const version = sha256(html).slice(0, 12);
   const manifest = {
     name: 'FLAME BEARERS — HIVE MIND',
     short_name: 'FFHM',

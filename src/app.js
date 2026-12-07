@@ -921,14 +921,25 @@
   function canRequestAppFullscreen(app) { return !!(app.requestFullscreen || app.webkitRequestFullscreen); }
 
   function useCssMapFullscreen() {
+    if (fullscreenElement()) return;
+    if (state.ui.mapFullscreen) return;
+    abortDrag();
     state.ui.mapFullscreen = true;
     render();
   }
 
   function syncMapFullscreen() {
     var app = document.getElementById('app');
+    abortDrag();
     state.ui.mapFullscreen = !!app && fullscreenElement() === app;
     render();
+  }
+
+  function handleMapFullscreenError() {
+    var app = document.getElementById('app');
+    if (!app) return;
+    if (fullscreenElement() === app) { render(); return; }
+    if (!fullscreenElement()) useCssMapFullscreen();
   }
 
   function toggleMapFullscreen() {
@@ -936,12 +947,16 @@
     if (!app) return;
 
     if (fullscreenElement() === app) {
+      abortDrag();
       var leaving = exitAppFullscreen();
       if (leaving && typeof leaving.catch === 'function') leaving.catch(function () { syncMapFullscreen(); });
       return;
     }
 
+    if (fullscreenElement()) return;
+
     if (state.ui.mapFullscreen) {
+      abortDrag();
       state.ui.mapFullscreen = false;
       render();
       return;
@@ -953,13 +968,13 @@
     try {
       entering = requestAppFullscreen(app);
     } catch (e) {
-      useCssMapFullscreen();
+      if (!fullscreenElement()) useCssMapFullscreen();
       return;
     }
 
     if (entering && typeof entering.catch === 'function') {
       entering.catch(function () {
-        if (fullscreenElement() !== app) useCssMapFullscreen();
+        if (!fullscreenElement()) useCssMapFullscreen();
       });
     }
   }
@@ -2049,15 +2064,15 @@
 
   /* ---------- rendering ---------- */
 
-  function render() {
+  function render(skipFullscreenExit) {
     var root = document.getElementById('app');
     var b = state.battle;
     var renderingMap = state.screen === 'battle' && !!b && b.phase !== 'end';
-    if (!renderingMap && (state.ui.mapFullscreen || fullscreenElement() === root)) {
+    if (!skipFullscreenExit && !renderingMap && (state.ui.mapFullscreen || fullscreenElement() === root)) {
       state.ui.mapFullscreen = false;
       if (fullscreenElement() === root) {
         var leavingFullscreen = exitAppFullscreen();
-        if (leavingFullscreen && typeof leavingFullscreen.catch === 'function') leavingFullscreen.catch(function () { syncMapFullscreen(); });
+        if (leavingFullscreen && typeof leavingFullscreen.catch === 'function') leavingFullscreen.catch(function () { render(true); });
       }
     }
     clear(root);
@@ -3552,6 +3567,7 @@
     setTimeout(function () {
       var card = document.querySelector('.pending-card');
       if (!card) return;
+      if (typeof card.getClientRects === 'function' && !card.getClientRects().length) return;
       if (typeof card.scrollIntoView === 'function') card.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
       var inp = card.querySelector('input');
       if (inp && typeof inp.focus === 'function') { try { inp.focus({ preventScroll: true }); } catch (e) { inp.focus(); } }
@@ -3877,7 +3893,9 @@
       if (!state.battle.table || !Number(state.battle.table.w)) state.battle.table = { w: E.TABLE_W, h: E.TABLE_H };
     }
     document.addEventListener('fullscreenchange', syncMapFullscreen);
+    document.addEventListener('fullscreenerror', handleMapFullscreenError);
     document.addEventListener('webkitfullscreenchange', syncMapFullscreen);
+    document.addEventListener('webkitfullscreenerror', handleMapFullscreenError);
     registerSW();
     render();
   }
