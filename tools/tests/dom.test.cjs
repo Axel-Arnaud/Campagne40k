@@ -202,13 +202,55 @@ async function main() {
     dom.window.close();
   });
 
+  await test('global app fullscreen button works on phone and other screens without persistence', async () => {
+    const dom = new JSDOM(html, { runScripts: 'dangerously', resources: 'usable', url: 'http://localhost/' });
+    await new Promise((r) => setTimeout(r, 80));
+    const win = dom.window;
+    const doc = win.document;
+    win.innerWidth = 390;
+    win.innerHeight = 844;
+    const app = doc.querySelector('#app');
+    assert(app, 'app root');
+    const firstBtn = doc.querySelector('.app-header .app-fullscreen-btn');
+    assert(firstBtn, 'global fullscreen button in header');
+    assert(firstBtn.type === 'button', 'native type button');
+    assert(firstBtn.getAttribute('aria-pressed') === 'false', 'initial aria-pressed');
+    assert(firstBtn.textContent.includes('Plein '), 'fullscreen label');
+    assert(!app.classList.contains('app-fullscreen-active'), 'not fullscreen initially');
+
+    firstBtn.click();
+    let activeBtn = doc.querySelector('.app-header .app-fullscreen-btn');
+    assert(app.classList.contains('app-fullscreen-active'), 'app fullscreen class added');
+    assert(!app.classList.contains('map-fullscreen-active'), 'map-specific fullscreen not forced');
+    assert(activeBtn.getAttribute('aria-pressed') === 'true', 'aria-pressed true');
+    assert(activeBtn.textContent.includes('Quitter le plein '), 'exit label shown');
+    assert(doc.body.textContent.includes('Poste de commandement'), 'home remains rendered');
+
+    clickByText(doc, 'Nouvelle bataille');
+    assert(app.classList.contains('app-fullscreen-active'), 'app fullscreen persists on setup');
+    assert(!app.classList.contains('map-fullscreen-active'), 'map-specific fullscreen not applied');
+    assert(doc.querySelector('.app-header .app-fullscreen-btn').getAttribute('aria-pressed') === 'true', 'pressed on other screen');
+
+    const uiRaw = win.localStorage.getItem('ffh-mind.ui.v1') || '{}';
+    const ui = JSON.parse(uiRaw);
+    assert(!Object.prototype.hasOwnProperty.call(ui, 'mapFullscreen'), 'mapFullscreen not persisted');
+    assert(!Object.prototype.hasOwnProperty.call(ui, 'appFullscreen'), 'appFullscreen not persisted');
+
+    doc.querySelector('.app-header .app-fullscreen-btn').click();
+    assert(!app.classList.contains('app-fullscreen-active'), 'app fullscreen class removed');
+    assert(doc.querySelector('.app-header .app-fullscreen-btn').getAttribute('aria-pressed') === 'false', 'aria-pressed false');
+    dom.window.close();
+  });
+
   await test('fullscreen map toggles layout without persistence', async () => {
     const dom = await newDeployDom(html);
     const doc = dom.window.document;
     const app = doc.querySelector('#app');
     assert(app, 'app root');
     assert(!app.classList.contains('map-fullscreen-active'), 'not fullscreen initially');
-    const fullscreenBtn = clickByText(doc, 'Plein écran');
+    const fullscreenBtn = doc.querySelector('.map-fullscreen-btn');
+    assert(fullscreenBtn, 'map fullscreen button');
+    fullscreenBtn.click();
     assert(app.classList.contains('map-fullscreen-active'), 'fullscreen class added');
     assert(doc.querySelector('.map-card'), 'map card present');
     assert(doc.querySelector('.board-stage > #board-viewport'), 'fullscreen board stage');
@@ -219,7 +261,7 @@ async function main() {
     assert(fullscreenBtn !== activeBtn, 'button re-rendered after toggle');
     const uiRaw = dom.window.localStorage.getItem('ffh-mind.ui.v1') || '{}';
     assert(!Object.prototype.hasOwnProperty.call(JSON.parse(uiRaw), 'mapFullscreen'), 'mapFullscreen not persisted');
-    clickByText(doc, 'Quitter le plein écran');
+    doc.querySelector('.map-fullscreen-btn').click();
     assert(!app.classList.contains('map-fullscreen-active'), 'fullscreen class removed');
     assert(!doc.querySelector('.board-stage'), 'fullscreen stage removed');
     assert(doc.querySelector('.map-fullscreen-btn').getAttribute('aria-pressed') === 'false', 'aria-pressed false');

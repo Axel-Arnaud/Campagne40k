@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b0f14">
 <meta name="color-scheme" content="dark">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; img-src 'self' data:; style-src 'sha256-MIp1Iw2S2j5hOTuPZY5z1RtIIwXD2HEyu46Mab6qKLo='; script-src 'self' 'sha256-8knpAjn5w1e6UQpuKmi9hczQHc4h3G5BWBheUcHI2gU=' 'sha256-tI1+Avq7GN8+xIZbCv4wOzpU6TbW8UPVRaFfJduGKig='; worker-src 'self'; manifest-src 'self'; connect-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; img-src 'self' data:; style-src 'sha256-e44K8vf7xjpFGC1lhKm72svLBabZoSQpNjpruW2Xxmc='; script-src 'self' 'sha256-8knpAjn5w1e6UQpuKmi9hczQHc4h3G5BWBheUcHI2gU=' 'sha256-mLxWnoBFaws/l6H77BEdbdElQkbnpfOPtaLR1UCY7RQ='; worker-src 'self'; manifest-src 'self'; connect-src 'self'">
 <title>FLAME BEARERS — HIVE MIND</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="apple-touch-icon" href="./icons/icon-192.png">
@@ -553,6 +553,33 @@ p { margin: 8px 0; }
     width: min(100cqw, calc(100cqh * var(--map-aspect, 1.4666667)));
     height: min(100cqh, calc(100cqw / var(--map-aspect, 1.4666667)));
   }
+}
+
+/* Global app fullscreen, including phones; map fullscreen keeps its stricter layout. */
+#app.app-fullscreen-active:not(.map-fullscreen-active) {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-width: none;
+  margin: 0;
+  padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: var(--bg);
+  -webkit-overflow-scrolling: touch;
+}
+#app.app-fullscreen-active:not(.map-fullscreen-active) > header { position: sticky; top: 0; z-index: 30; }
+#app.app-fullscreen-active .app-fullscreen-btn,
+#app.app-fullscreen-active .map-fullscreen-btn,
+.app-header .app-fullscreen-btn { min-height: var(--tap); }
+
+@media (max-width: 700px) {
+  .app-header { flex-wrap: wrap; }
+  .header-actions { width: 100%; }
+  .app-header .app-fullscreen-btn { padding: 6px 10px; }
 }
 </style>
 </head>
@@ -2928,7 +2955,9 @@ p { margin: 8px 0; }
 
   function isMapFullscreen() {
     var app = document.getElementById('app');
-    return !!state.ui.mapFullscreen || (!!app && fullscreenElement() === app);
+    var fs = fullscreenElement();
+    if (fs) return !!app && fs === app;
+    return !!state.ui.mapFullscreen;
   }
 
   function requestAppFullscreen(app) {
@@ -2965,6 +2994,7 @@ p { margin: 8px 0; }
   function handleMapFullscreenError() {
     var app = document.getElementById('app');
     if (!app) return;
+    abortDrag();
     if (fullscreenElement() === app) { render(); return; }
     if (!fullscreenElement()) useCssMapFullscreen();
   }
@@ -4091,19 +4121,14 @@ p { margin: 8px 0; }
 
   /* ---------- rendering ---------- */
 
-  function render(skipFullscreenExit) {
+  function render() {
     var root = document.getElementById('app');
     var b = state.battle;
     var renderingMap = state.screen === 'battle' && !!b && b.phase !== 'end';
-    if (!skipFullscreenExit && !renderingMap && (state.ui.mapFullscreen || fullscreenElement() === root)) {
-      state.ui.mapFullscreen = false;
-      if (fullscreenElement() === root) {
-        var leavingFullscreen = exitAppFullscreen();
-        if (leavingFullscreen && typeof leavingFullscreen.catch === 'function') leavingFullscreen.catch(function () { render(true); });
-      }
-    }
+    var appFullscreen = isMapFullscreen();
     clear(root);
-    root.classList.toggle('map-fullscreen-active', renderingMap && isMapFullscreen());
+    root.classList.toggle('app-fullscreen-active', appFullscreen);
+    root.classList.toggle('map-fullscreen-active', renderingMap && appFullscreen);
     root.appendChild(renderHeader());
     var main = el('main', { className: 'main' });
     if (state.screen === 'home') renderHome(main);
@@ -4116,6 +4141,15 @@ p { margin: 8px 0; }
   }
 
   function renderHeader() {
+    var appFullscreen = isMapFullscreen();
+    var fullscreenBtn = btn(appFullscreen ? 'Quitter le plein écran' : 'Plein écran', {
+      className: 'ghost small-btn app-fullscreen-btn',
+      title: appFullscreen ? 'Quitter le plein écran' : 'Mettre l\'application en plein écran',
+      ariaLabel: appFullscreen ? 'Quitter le plein écran' : 'Mettre l\'application en plein écran',
+      onClick: function () { toggleMapFullscreen(); }
+    });
+    fullscreenBtn.setAttribute('aria-pressed', appFullscreen ? 'true' : 'false');
+
     return el('header', { className: 'app-header' }, [
       el('div', { className: 'brand' }, [
         el('div', { className: 'brand-title', text: 'FLAME BEARERS' }),
@@ -4124,6 +4158,7 @@ p { margin: 8px 0; }
       el('div', { className: 'header-actions' }, [
         btn('Accueil', { className: 'ghost small-btn', onClick: function () { state.screen = 'home'; render(); } }),
         btn(state.ui.tab === 'battle' ? 'Bataille' : 'Liste/Setup', { className: 'ghost small-btn', onClick: function () { state.ui.tab = state.ui.tab === 'battle' ? 'setup' : 'battle'; if (state.battle) state.screen = 'battle'; render(); } }),
+        fullscreenBtn,
         btn('?', { className: 'ghost small-btn help-toggle', title: 'Aide de jeu', ariaLabel: 'Aide de jeu', onClick: function () { state.ui.helpOpen = !state.ui.helpOpen; render(); } })
       ])
     ]);

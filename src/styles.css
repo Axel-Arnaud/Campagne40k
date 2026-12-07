@@ -542,3 +542,30 @@ p { margin: 8px 0; }
     height: min(100cqh, calc(100cqw / var(--map-aspect, 1.4666667)));
   }
 }
+
+/* Global app fullscreen, including phones; map fullscreen keeps its stricter layout. */
+#app.app-fullscreen-active:not(.map-fullscreen-active) {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-width: none;
+  margin: 0;
+  padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: var(--bg);
+  -webkit-overflow-scrolling: touch;
+}
+#app.app-fullscreen-active:not(.map-fullscreen-active) > header { position: sticky; top: 0; z-index: 30; }
+#app.app-fullscreen-active .app-fullscreen-btn,
+#app.app-fullscreen-active .map-fullscreen-btn,
+.app-header .app-fullscreen-btn { min-height: var(--tap); }
+
+@media (max-width: 700px) {
+  .app-header { flex-wrap: wrap; }
+  .header-actions { width: 100%; }
+  .app-header .app-fullscreen-btn { padding: 6px 10px; }
+}

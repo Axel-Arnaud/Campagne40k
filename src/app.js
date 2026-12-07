@@ -901,7 +901,9 @@
 
   function isMapFullscreen() {
     var app = document.getElementById('app');
-    return !!state.ui.mapFullscreen || (!!app && fullscreenElement() === app);
+    var fs = fullscreenElement();
+    if (fs) return !!app && fs === app;
+    return !!state.ui.mapFullscreen;
   }
 
   function requestAppFullscreen(app) {
@@ -938,6 +940,7 @@
   function handleMapFullscreenError() {
     var app = document.getElementById('app');
     if (!app) return;
+    abortDrag();
     if (fullscreenElement() === app) { render(); return; }
     if (!fullscreenElement()) useCssMapFullscreen();
   }
@@ -2064,19 +2067,14 @@
 
   /* ---------- rendering ---------- */
 
-  function render(skipFullscreenExit) {
+  function render() {
     var root = document.getElementById('app');
     var b = state.battle;
     var renderingMap = state.screen === 'battle' && !!b && b.phase !== 'end';
-    if (!skipFullscreenExit && !renderingMap && (state.ui.mapFullscreen || fullscreenElement() === root)) {
-      state.ui.mapFullscreen = false;
-      if (fullscreenElement() === root) {
-        var leavingFullscreen = exitAppFullscreen();
-        if (leavingFullscreen && typeof leavingFullscreen.catch === 'function') leavingFullscreen.catch(function () { render(true); });
-      }
-    }
+    var appFullscreen = isMapFullscreen();
     clear(root);
-    root.classList.toggle('map-fullscreen-active', renderingMap && isMapFullscreen());
+    root.classList.toggle('app-fullscreen-active', appFullscreen);
+    root.classList.toggle('map-fullscreen-active', renderingMap && appFullscreen);
     root.appendChild(renderHeader());
     var main = el('main', { className: 'main' });
     if (state.screen === 'home') renderHome(main);
@@ -2089,6 +2087,15 @@
   }
 
   function renderHeader() {
+    var appFullscreen = isMapFullscreen();
+    var fullscreenBtn = btn(appFullscreen ? 'Quitter le plein écran' : 'Plein écran', {
+      className: 'ghost small-btn app-fullscreen-btn',
+      title: appFullscreen ? 'Quitter le plein écran' : 'Mettre l\'application en plein écran',
+      ariaLabel: appFullscreen ? 'Quitter le plein écran' : 'Mettre l\'application en plein écran',
+      onClick: function () { toggleMapFullscreen(); }
+    });
+    fullscreenBtn.setAttribute('aria-pressed', appFullscreen ? 'true' : 'false');
+
     return el('header', { className: 'app-header' }, [
       el('div', { className: 'brand' }, [
         el('div', { className: 'brand-title', text: 'FLAME BEARERS' }),
@@ -2097,6 +2104,7 @@
       el('div', { className: 'header-actions' }, [
         btn('Accueil', { className: 'ghost small-btn', onClick: function () { state.screen = 'home'; render(); } }),
         btn(state.ui.tab === 'battle' ? 'Bataille' : 'Liste/Setup', { className: 'ghost small-btn', onClick: function () { state.ui.tab = state.ui.tab === 'battle' ? 'setup' : 'battle'; if (state.battle) state.screen = 'battle'; render(); } }),
+        fullscreenBtn,
         btn('?', { className: 'ghost small-btn help-toggle', title: 'Aide de jeu', ariaLabel: 'Aide de jeu', onClick: function () { state.ui.helpOpen = !state.ui.helpOpen; render(); } })
       ])
     ]);
