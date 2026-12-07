@@ -1,0 +1,21 @@
+# Dependencies / local tooling
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak
+*.log
+
+# Temporary checks / build scratch
+.cache/
+tmp/
+temp/
+
+# Do NOT ignore generated PWA deliverables:
+# index.html, manifest.webmanifest, sw.js, icons/, data/ are committed.

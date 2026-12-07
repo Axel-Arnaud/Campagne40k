@@ -1,0 +1,197 @@
+#!/usr/bin/env node
+/**
+ * verify.mjs — integrity, security and determinism gates for FFHM.
+ * Exits non-zero on failure.
+ */
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const failures = [];
+let checks = 0;
+
+function ok(name, condition, detail = '') {
+  checks += 1;
+  if (!condition) failures.push(`${name}${detail ? ` — ${detail}` : ''}`);
+}
+
+function sha256(value) {
+  return createHash('sha256').update(typeof value === 'string' ? value : Buffer.from(value)).digest('hex');
+}
+
+function cspHash(value) {
+  return createHash('sha256').update(value, 'utf8').digest('base64');
+}
+
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object') {
+    const out = {};
+    Object.keys(value).sort().forEach((k) => { out[k] = canonical(value[k]); });
+    return out;
+  }
+  return value;
+}
+
+function payloadHash(doc) {
+  return sha256(JSON.stringify(canonical({ detachments: doc.detachments, datasheets: doc.datasheets })));
+}
+
+async function main() {
+  const read = (p) => readFile(path.join(ROOT, p));
+  const readText = async (p) => (await read(p)).toString('utf8');
+
+  const required = [
+    'index.html', 'data/rules.json', 'data/overrides.json',
+    'manifest.webmanifest', 'sw.js', 'icons/icon-192.png', 'icons/icon-512.png',
+    'src/template.html', 'src/styles.css', 'src/engine.js', 'src/app.js',
+    'tools/build.mjs', 'tools/refresh.mjs', 'tools/verify.mjs',
+    'README.md'
+  ];
+  for (const file of required) {
+    let present = true;
+    try { await read(file); } catch { present = false; }
+    ok(`fichier ${file}`, present);
+  }
+  if (failures.length) throw new Error('fichiers requis manquants');
+
+  const rules = JSON.parse(await readText('data/rules.json'));
+  const overrides = JSON.parse(await readText('data/overrides.json'));
+  const html = await readText('index.html');
+  const sw = await readText('sw.js');
+  const manifest = JSON.parse(await readText('manifest.webmanifest'));
+  const template = await readText('src/template.html');
+  const styles = await readText('src/styles.css');
+  const engine = await readText('src/engine.js');
+  const app = await readText('src/app.js');
+  const appCode = `${engine}
+${await readText('src/terrain.js')}
+${await readText('src/ai.js')}
+${await readText('src/campaign.js')}
+${app}`;
+
+  // rules
+  ok('meta.hashSha256 format', /^[0-9a-f]{64}$/.test(rules.meta.hashSha256));
+  ok('payload hash match', payloadHash(rules) === rules.meta.hashSha256,
+    `${payloadHash(rules)} != ${rules.meta.hashSha256}`);
+  ok('sourceVersion present', typeof rules.meta.sourceVersion === 'string' && rules.meta.sourceVersion.length > 0);
+  ok('missions present', Array.isArray(rules.missions) && rules.missions.length >= 1);
+  ok('mission 1 exists', (rules.missions || []).some((m) => m.id === 'm1'));
+  // 11e Detachment Points (Wahapedia Detachments.csv `dp`) + army-size budgets.
+  const detachments = Array.isArray(rules.detachments) ? rules.detachments : [];
+  const dpValues = detachments.map((d) => d.dp).filter((n) => Number.isFinite(Number(n)) && Number(n) > 0).map(Number);
+  ok('detachment DP data present', dpValues.length > 0 && dpValues.includes(1) && dpValues.includes(2) && dpValues.includes(3), `DP count=${dpValues.length}`);
+  ok('detachment DP range 1-3', dpValues.every((n) => n >= 1 && n <= 3));
+  ok('regular detachment DP complete', detachments.filter((d) => d.type !== 'Boarding Actions').every((d) => Number.isFinite(Number(d.dp)) && Number(d.dp) >= 1 && Number(d.dp) <= 3));
+  ok('Boarding Actions DP not invented', detachments.filter((d) => d.type === 'Boarding Actions').every((d) => d.dp === null || d.dp === 0 || Number.isFinite(Number(d.dp))));
+  const dpByName = new Map(detachments.map((d) => [d.name, d.dp]));
+  ok('Gladius Task Force DP=3', dpByName.get('Gladius Task Force') === 3);
+  ok('Inner Circle Task Force DP=1', dpByName.get('Inner Circle Task Force') === 1);
+  ok('Wrath of the Rock DP=2', dpByName.get('Wrath of the Rock') === 2);
+  ok('Dark Angels detachments grouped source ids', detachments.some((d) => d.id === '000000835' && d.faction === 'SM') && detachments.some((d) => d.id === '000001059' && d.faction === 'SM'));
+  ok('11e battle size DP limits', app.includes("id: 'incursion'") && app.includes('detachmentPoints: 2') && app.includes('enhancementLimit: 2') && app.includes("id: 'strike-force'") && app.includes('detachmentPoints: 3') && app.includes('enhancementLimit: 4'));
+  ok('no detachment-level enhancement UI', !app.includes('det-enh-select') && !app.includes('applyEnhancementFromUI') && !app.includes("id: 'enh-' + side + '-' + det.id"));
+  ok('Epic Hero then Character then original categories sorting', app.includes("renderRankSection(side + ':Epic Hero', 'Epic Hero', epic);") && app.includes("renderRankSection(side + ':Character', 'Character', character);") && app.includes('groupOrder.forEach') && !app.includes("renderRankSection(side + ':Reste', 'Reste', rest);"));
+  // Terrain generated minimum per supported table size.
+  const T = require(path.join(ROOT, 'src', 'terrain.js'));
+  const supportedTables = [
+    { id: '30x22', w: 30, h: 22 },
+    { id: '44x30', w: 44, h: 30 },
+    { id: '60x44', w: 60, h: 44 }
+  ];
+  supportedTables.forEach((table) => {
+    const minimumCount = T.buildingRulesForTable(table).minimumCount || T.buildingRulesForTable(table).recommendedCount || 1;
+    const generated = T.generate({ seed: 'verify-minimum-' + table.id, table, spec: { count: 1, types: ['building', 'ruin', 'barricade', 'forest'] } });
+    ok(`terrain minimum ${table.id}`, generated.length >= minimumCount, `${generated.length}/${minimumCount}`);
+  });
+  ok('datasheets present', Array.isArray(rules.datasheets) && rules.datasheets.length >= 4);
+  const sm = rules.datasheets.filter((d) => d.faction === 'SM');
+  const tyr = rules.datasheets.filter((d) => d.faction === 'TYR');
+  ok('SM roster present', sm.length >= 1);
+  ok('TYR roster present', tyr.length >= 2);
+  const horm = tyr.find((d) => /hormagaunt/i.test(d.name || '')) || tyr[0];
+  ok('Hormagaunts/TYR unit present', !!horm);
+  ok('TYR unit has AI', !!(horm && horm.ai && Array.isArray(horm.ai.priority)));
+  ok('datasheets have weapons', rules.datasheets.every((d) => Array.isArray(d.weapons) && d.weapons.length > 0));
+  ok('datasheets have models', rules.datasheets.every((d) => Array.isArray(d.models) && d.models.length > 0));
+
+  // overrides binding
+  ok('overrides.sourceHash matches', overrides.sourceHash === rules.meta.hashSha256);
+  ok('overrides.sourceVersion matches', overrides.sourceVersion === rules.meta.sourceVersion);
+
+  // HTML / CSP / security
+  ok('template has tokens', ['__STYLES__', '__BOOT__', '__APP__', '__CSP__'].every((t) => template.includes(t)));
+  ok('html has CSP meta', html.includes('Content-Security-Policy'));
+  ok('CSP has base64 sha256', /script-src 'self' 'sha256-[A-Za-z0-9+/=]+'/.test(html));
+  ok('CSP no unsafe-inline', !html.includes("'unsafe-inline'"));
+  ok('no innerHTML in app', !/\binnerHTML\b/.test(appCode));
+  ok('no outerHTML in app', !/\bouterHTML\b/.test(appCode));
+  ok('no eval in app', !/\beval\s*\(/.test(appCode));
+  ok('no document.write in app', !/\bdocument\.write\b/.test(appCode));
+  ok('no external http in html', !/<script[^>]+src=["']https?:/i.test(html) && !/<link[^>]+href=["']https?:/i.test(html));
+  ok('html references manifest', html.includes('manifest.webmanifest'));
+  ok('html has boot data', html.includes('window.__BOOT__'));
+  ok('html has app code', html.includes('bootApp'));
+
+  // persistence
+  ok('app saves to localStorage', app.includes("localStorage.setItem(STORAGE_KEY"));
+  ok('app loads from localStorage', app.includes("localStorage.getItem(STORAGE_KEY"));
+  ok('app has STORAGE_KEY', app.includes("STORAGE_KEY"));
+
+  // functional markers (v0.1 + tour complet)
+  ok('seeded dice present', appCode.includes('rollD6') && app.includes('_rngState'));
+  ok('manual dice present', app.includes('manualDice') && appCode.includes('parseManualDice'));
+  ok('hormagaunt AI present', app.includes('hormagaunt'));
+  ok('tyranid phase simulation present', app.includes('runTyranidPhase'));
+  ok('journal/log present', app.includes('logEvent'));
+  ok('mission setup present', app.includes('newBattle'));
+  ok('score/objectives present', app.includes('scoreObjectives'));
+  ok('engine module present', appCode.includes('FFHMEngine'));
+  ok('player steps present', app.includes("playerStep") && app.includes("'move'") && app.includes("'shoot'") && app.includes("'charge'") && app.includes("'fight'"));
+  ok('moral/battleshock present', app.includes('battleshocked') && app.includes('moral'));
+  ok('click/drag move present', app.includes('boardPosFromEvent') && (app.includes('finalizeMove') || app.includes('doMoveUnit')));
+  ok('charge roll present', (app.includes('startPlayerCharge') || app.includes('doPlayerCharge')) && app.includes('2D6'));
+  ok('fight present', (app.includes('startPlayerAttack') || app.includes('doPlayerFight')) && app.includes('fight'));
+
+  // manifest / sw
+  ok('manifest name', manifest.name === 'FLAME BEARERS — HIVE MIND');
+  ok('manifest start_url', manifest.start_url === './');
+  ok('manifest icons', Array.isArray(manifest.icons) && manifest.icons.length >= 2);
+  ok('sw has cache name', /const CACHE = 'ffh-mind-/.test(sw));
+  ok('sw precaches index', sw.includes('./index.html'));
+  ok('sw precaches rules', sw.includes('./data/rules.json'));
+  ok('sw precaches overrides', sw.includes('./data/overrides.json'));
+  ok('sw syntax valid', (() => { try { new Function(sw); return true; } catch { return false; } })());
+  ok('sw registers clients.claim', sw.includes('self.clients.claim()'));
+  ok('app registers service worker', app.includes("serviceWorker.register('./sw.js')"));
+
+  // build determinism
+  const built1 = execFileSync(process.execPath, [path.join(ROOT, 'tools/build.mjs')], { cwd: ROOT, encoding: 'utf8' });
+  const html1 = await readText('index.html');
+  const sw1 = await readText('sw.js');
+  execFileSync(process.execPath, [path.join(ROOT, 'tools/build.mjs')], { cwd: ROOT, encoding: 'utf8' });
+  const html2 = await readText('index.html');
+  const sw2 = await readText('sw.js');
+  ok('build deterministic (index.html)', html1 === html2);
+  ok('build deterministic (sw.js)', sw1 === sw2);
+  ok('build output mentions OK', built1.includes('build OK'));
+
+  if (failures.length) {
+    console.error(`verify: ${failures.length}/${checks} échec(s)`);
+    failures.forEach((f) => console.error(` - ${f}`));
+    process.exitCode = 1;
+    return;
+  }
+  console.log(`verify: ${checks}/${checks} OK`);
+}
+
+main().catch((err) => {
+  console.error(`verify: ${err.stack || err}`);
+  process.exitCode = 1;
+});

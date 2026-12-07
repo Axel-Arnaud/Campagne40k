@@ -1,0 +1,436 @@
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.FFHMEngine = factory();
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  var TABLE_W = 44; // inches (défaut Strike Force ; chaque bataille porte son propre `table`)
+  var TABLE_H = 30;
+
+  /* Règles officielles 11e (Wahapedia wh40k11ed — Core Rules) */
+  var RULES = {
+    edition: 11,
+    engagementHorizontal: 2,   // Engagement: 2" horizontalement
+    engagementVertical: 5,     // et 5" verticalement (2D : non modélisé, affiché)
+    coherencyWithin: 2,        // Cohérence: 2" d'un autre modèle de l'unité
+    coherencyMax: 9,           // et 9" de tous les autres
+    battleShockDice: 2,        // Battle-shock: 2D6 vs Cd (3D6 dans la portée de Synapse)
+    losWidth: 0.039,           // Ligne de vue: trait de 1 mm
+    chargeMax: 12              // Charge: 2D6 jusqu'à 12"
+  };
+
+  function tableDims(table) {
+    return {
+      w: table && Number(table.w) > 0 ? Number(table.w) : TABLE_W,
+      h: table && Number(table.h) > 0 ? Number(table.h) : TABLE_H
+    };
+  }
+
+  function clamp(n, a, b) { return Math.max(a, Math.min(b, n)); }
+
+  function hashSeed(str) {
+    var h = 2166136261;
+    var s = String(str || 'seed');
+    for (var i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+
+  function rngNext(battle) {
+    var a = (battle._rngState || hashSeed(battle.seed || 'ffhm')) | 0;
+    a = (a + 0x6D2B79F5) | 0;
+    var t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    battle._rngState = a;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+
+  function rollD6(battle) {
+    return 1 + Math.floor(rngNext(battle) * 6);
+  }
+
+  /** Dé Dn (n faces) — déterministe, pour les valeurs variables 11e. */
+  function rollDn(battle, sides) {
+    var n = Number(sides) || 6;
+    if (n <= 1) return 1;
+    return 1 + Math.floor(rngNext(battle) * n);
+  }
+
+  /**
+   * Évalue une expression de dés 11e (Attacks/Damage) :
+   * nombre, "D6", "D3", "D3+2", "2D6", "2D6-1", "X"→1.
+   * @returns {number}
+   */
+  function evalDiceExpression(expr, battle) {
+    if (expr === null || expr === undefined || expr === '') return 1;
+    var s = String(expr).trim().toUpperCase();
+    if (s === '-' || s === 'X') return 1;
+    var n = Number(s);
+    if (isFinite(n)) return n;
+    var m = s.match(/^(\d*)D(\d+)(?:\s*([+-])\s*(\d+))?$/);
+    if (!m) return 1;
+    var count = m[1] === '' ? 1 : parseInt(m[1], 10);
+    var sides = parseInt(m[2], 10) || 6;
+    var mod = m[4] ? parseInt(m[4], 10) : 0;
+    if (m[3] === '-') mod = -mod;
+    var total = 0;
+    for (var i = 0; i < count; i++) total += rollDn(battle, sides);
+    total += mod;
+    return Math.max(1, total); // Damage/Attacks ≥ 1 pour une arme qui touche
+  }
+
+  function rollDice(battle, count) {
+    var out = [];
+    for (var i = 0; i < count; i++) out.push(rollD6(battle));
+    return out;
+  }
+
+  function sum(arr) { var s = 0; for (var i = 0; i < arr.length; i++) s += arr[i]; return s; }
+
+  function parseManualDice(text, expectedCount) {
+    var nums = String(text || '').split(/[^0-9]+/).filter(Boolean).map(function (x) { return parseInt(x, 10); });
+    var valid = nums.filter(function (n) { return n >= 1 && n <= 6; });
+    if (expectedCount && valid.length !== expectedCount) {
+      return { ok: false, error: 'Saisir exactement ' + expectedCount + ' dé(s) (valeurs 1-6).', values: valid };
+    }
+    if (!expectedCount && valid.length === 0) {
+      return { ok: false, error: 'Saisir au moins un dé (1-6).', values: [] };
+    }
+    return { ok: true, values: valid };
+  }
+
+  function parseMoveInches(m) {
+    if (m === undefined || m === null) return 6;
+    var n = parseInt(String(m).replace(/[^0-9]/g, ''), 10);
+    return isNaN(n) ? 6 : n;
+  }
+
+  function parseTarget(v) {
+    var m = String(v || '').match(/(\d+)/);
+    return m ? parseInt(m[1], 10) : 7;
+  }
+
+  function toWoundNeeded(s, t) {
+    if (s >= t * 2) return 2;
+    if (s > t) return 3;
+    if (s === t) return 4;
+    if (s * 2 <= t) return 6;
+    return 5;
+  }
+
+  function modelsAlive(unit) {
+    if (!unit || unit.woundsRemaining <= 0) return 0;
+    return Math.ceil(unit.woundsRemaining / unit.woundsPerModel);
+  }
+
+  function isAlive(unit) { return !!(unit && unit.status !== 'destroyed' && unit.woundsRemaining > 0); }
+
+  function distInches(a, b, table) {
+    var d = tableDims(table);
+    var dx = (a.pos.x - b.pos.x) / 100 * d.w;
+    var dy = (a.pos.y - b.pos.y) / 100 * d.h;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
+  function distPointsInches(a, b, table) {
+    var d = tableDims(table);
+    var dx = a.x - b.x;
+    var dy = a.y - b.y;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
+  function distToPointInches(unit, pt, table) {
+    var d = tableDims(table);
+    var dx = (unit.pos.x - pt.x) / 100 * d.w;
+    var dy = (unit.pos.y - pt.y) / 100 * d.h;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
+  /** Engagement (11e) : 2" horizontalement. */
+  function engagementRange() { return RULES.engagementHorizontal; }
+
+  function isEngaged(unit, battle) {
+    if (!isAlive(unit)) return false;
+    var t = battle ? battle.table : null;
+    return battle.units.some(function (other) {
+      return other.side !== unit.side && isAlive(other) && distInches(unit, other, t) <= RULES.engagementHorizontal;
+    });
+  }
+
+  function engagedWith(unit, battle) {
+    var t = battle ? battle.table : null;
+    return battle.units.filter(function (other) {
+      return other.side !== unit.side && isAlive(other) && distInches(unit, other, t) <= RULES.engagementHorizontal;
+    });
+  }
+
+  function moveToward(unit, targetPos, inches, table) {
+    var d = tableDims(table);
+    var ux = unit.pos.x / 100 * d.w;
+    var uy = unit.pos.y / 100 * d.h;
+    var tx = targetPos.x / 100 * d.w;
+    var ty = targetPos.y / 100 * d.h;
+    var dx = tx - ux;
+    var dy = ty - uy;
+    var dist = Math.sqrt(dx * dx + dy * dy);
+    if (dist <= 0.001) return { moved: 0 };
+    var step = Math.min(inches, dist);
+    var nx = ux + dx / dist * step;
+    var ny = uy + dy / dist * step;
+    unit.pos.x = clamp((nx / d.w) * 100, 2, 98);
+    unit.pos.y = clamp((ny / d.h) * 100, 2, 98);
+    return { moved: step };
+  }
+
+  function moveTo(unit, targetPos) {
+    unit.pos.x = clamp(targetPos.x, 2, 98);
+    unit.pos.y = clamp(targetPos.y, 2, 98);
+  }
+
+  function inchesToPosDelta(inchesX, inchesY, table) {
+    var d = tableDims(table);
+    return { x: inchesX / d.w * 100, y: inchesY / d.h * 100 };
+  }
+
+  /**
+   * Cohérence d'unité (11e) : chaque modèle doit être à moins de 2" d'au
+   * moins un autre modèle de l'unité, et à moins de 9" de tous les autres.
+   * @param {Array<{x:number,y:number}>} models positions en pouces
+   * @returns {Array<{model:number, reason:string, dist:number}>}
+   */
+  function coherencyViolations(models) {
+    var out = [];
+    if (!Array.isArray(models) || models.length < 2) return out;
+    for (var i = 0; i < models.length; i += 1) {
+      var nearest = Infinity, farthest = 0;
+      for (var j = 0; j < models.length; j += 1) {
+        if (i === j) continue;
+        var d = distPointsInches(models[i], models[j]);
+        if (d < nearest) nearest = d;
+        if (d > farthest) farthest = d;
+      }
+      if (nearest > RULES.coherencyWithin) out.push({ model: i, reason: 'à plus de 2" du modèle le plus proche', dist: nearest });
+      else if (farthest > RULES.coherencyMax) out.push({ model: i, reason: 'à plus de 9" d\'un autre modèle', dist: farthest });
+    }
+    return out;
+  }
+
+  function effectiveSaveOf(saveOn, ap, inv) {
+    var save = parseTarget(saveOn);
+    var apVal = Number(ap || 0);
+    if (!isFinite(apVal)) apVal = 0; // AP "-" / non numérique → 0 (pas d'armure-piercing)
+    var eff = save - apVal; // ap negative
+    if (inv) {
+      var i = parseTarget(inv);
+      eff = Math.min(eff, i);
+    }
+    if (!isFinite(eff)) eff = 99; // sauvegarde non numérique → impossible (et non "toujours réussie")
+    return eff;
+  }
+
+  function countSuccesses(rolls, target) {
+    var n = 0;
+    for (var i = 0; i < rolls.length; i++) if (rolls[i] >= target) n++;
+    return n;
+  }
+
+  function rollAttackSequence(battle, opts) {
+    var attacks = Math.max(0, opts.attacks | 0);
+    var hitOn = parseTarget(opts.hitOn);
+    var woundOn = toWoundNeeded(opts.strength, opts.targetT);
+    var saveOn = parseTarget(opts.targetSave);
+    var ap = Number(opts.ap || 0);
+    var effectiveSave = saveOn - ap; // ap negative in data
+    if (opts.targetInv) {
+      var inv = parseTarget(opts.targetInv);
+      effectiveSave = Math.min(effectiveSave, inv);
+    }
+
+    var hitRolls;
+    if (opts.useManual) {
+      var parsed = parseManualDice(opts.manualText, attacks);
+      if (!parsed.ok) return { ok: false, error: parsed.error };
+      hitRolls = parsed.values;
+    } else {
+      hitRolls = rollDice(battle, attacks);
+    }
+
+    var hits = 0, wounds = 0, savesFailed = 0, damageTotal = 0;
+    var woundRolls = [];
+    var saveRolls = [];
+
+    hitRolls.forEach(function (r) { if (r >= hitOn) hits++; });
+    if (hits > 0) {
+      woundRolls = rollDice(battle, hits);
+      woundRolls.forEach(function (r) { if (r >= woundOn) wounds++; });
+    }
+    if (wounds > 0) {
+      saveRolls = rollDice(battle, wounds);
+      saveRolls.forEach(function (r) {
+        if (r < effectiveSave) { savesFailed++; damageTotal += Number(opts.damage || 1); }
+      });
+    }
+
+    return {
+      ok: true,
+      attacks: attacks,
+      hitOn: hitOn,
+      woundOn: woundOn,
+      effectiveSave: effectiveSave,
+      hitRolls: hitRolls,
+      hits: hits,
+      woundRolls: woundRolls,
+      wounds: wounds,
+      saveRolls: saveRolls,
+      savesFailed: savesFailed,
+      damage: damageTotal
+    };
+  }
+
+  function applyDamage(target, damage) {
+    var before = target.woundsRemaining;
+    target.woundsRemaining = Math.max(0, target.woundsRemaining - damage);
+    if (target.woundsRemaining <= 0) {
+      target.status = 'destroyed';
+      target.woundsRemaining = 0;
+    }
+    return before - target.woundsRemaining;
+  }
+
+  function controlScore(battle, getModelStat) {
+    var t = battle ? battle.table : null;
+    var result = { SM: 0, TYR: 0, perObjective: [] };
+    (battle.objectives || []).forEach(function (obj) {
+      var smOC = 0;
+      var tyrOC = 0;
+      (battle.units || []).forEach(function (u) {
+        if (!isAlive(u)) return;
+        if (u.battleshocked) return;
+        var d = distToPointInches(u, obj, t);
+        if (d <= 3) {
+          var oc = Number(getModelStat(u, 'OC', 0) || 0) * modelsAlive(u);
+          if (u.side === 'SM') smOC += oc; else tyrOC += oc;
+        }
+      });
+      var holder = null;
+      if (smOC > tyrOC && smOC > 0) { result.SM += 5; holder = 'SM'; }
+      else if (tyrOC > smOC && tyrOC > 0) { result.TYR += 5; holder = 'TYR'; }
+      result.perObjective.push({ id: obj.id, name: obj.name, smOC: smOC, tyrOC: tyrOC, holder: holder });
+    });
+    return result;
+  }
+
+  /**
+   * Battle-shock (11e) : jet de commandement 2D6 contre la Cd. La unité est
+   * sous Battle-shock si le total est inférieur à sa Cd. Dans la portée de
+   * Synapse (6" d'un modèle Synapse amical) le test se fait sur 3D6.
+   * @param {object} battle
+   * @param {object} unit
+   * @param {string|number} leadership
+   * @param {object} [opts] { synapse:boolean }
+   */
+  function moralCheck(battle, unit, leadership, opts) {
+    var ld = parseTarget(leadership);
+    var dice = (opts && opts.synapse) ? 3 : RULES.battleShockDice;
+    var rolls = rollDice(battle, dice);
+    var total = sum(rolls);
+    var passed = total >= ld;
+    unit.battleshocked = !passed;
+    return { rolls: rolls, total: total, dice: dice, leadership: ld, passed: passed, synapse: !!(opts && opts.synapse) };
+  }
+
+  function beginTurnFlags(unit) {
+    unit.turn = { moved: false, advanced: false, fellBack: false, shot: false, charged: false, fought: false, action: '', movedInches: 0, advanceRoll: 0, moveHistory: [] };
+  }
+
+  function ensureTurnFlags(unit) {
+    if (!unit.turn) beginTurnFlags(unit);
+    if (unit.turn.movedInches === undefined) unit.turn.movedInches = 0;
+    if (unit.turn.advanceRoll === undefined) unit.turn.advanceRoll = 0;
+    if (!Array.isArray(unit.turn.moveHistory)) unit.turn.moveHistory = [];
+  }
+
+  function remainingMove(unit, baseMove) {
+    ensureTurnFlags(unit);
+    var max = baseMove + (unit.turn.advanced ? (unit.turn.advanceRoll || 0) : 0);
+    return Math.max(0, max - (unit.turn.movedInches || 0));
+  }
+
+  function canMove(unit, battle) {
+    ensureTurnFlags(unit);
+    return isAlive(unit) && !unit.turn.fellBack && !unit.turn.advanced && !unit.turn.charged;
+  }
+
+  function canAdvance(unit, battle) {
+    ensureTurnFlags(unit);
+    return isAlive(unit) && !unit.turn.fellBack && !unit.turn.charged && !isEngaged(unit, battle);
+  }
+
+  function canFallBack(unit, battle) {
+    ensureTurnFlags(unit);
+    return isAlive(unit) && !unit.turn.advanced && !unit.turn.charged && isEngaged(unit, battle);
+  }
+
+  function canShoot(unit, battle) {
+    ensureTurnFlags(unit);
+    return isAlive(unit) && !unit.turn.shot && !unit.turn.fellBack && !isEngaged(unit, battle);
+  }
+
+  function canCharge(unit, battle) {
+    ensureTurnFlags(unit);
+    return isAlive(unit) && !unit.turn.charged && !unit.turn.advanced && !unit.turn.fellBack && !isEngaged(unit, battle);
+  }
+
+  function canFight(unit, battle) {
+    ensureTurnFlags(unit);
+    return isAlive(unit) && !unit.turn.fought && isEngaged(unit, battle);
+  }
+
+  return {
+    TABLE_W: TABLE_W,
+    TABLE_H: TABLE_H,
+    RULES: RULES,
+    tableDims: tableDims,
+    clamp: clamp,
+    hashSeed: hashSeed,
+    rngNext: rngNext,
+  rollDn: rollDn,
+  evalDiceExpression: evalDiceExpression,
+    rollD6: rollD6,
+    rollDice: rollDice,
+    sum: sum,
+    parseManualDice: parseManualDice,
+    parseMoveInches: parseMoveInches,
+    parseTarget: parseTarget,
+    toWoundNeeded: toWoundNeeded,
+    modelsAlive: modelsAlive,
+    isAlive: isAlive,
+    distInches: distInches,
+    distPointsInches: distPointsInches,
+    distToPointInches: distToPointInches,
+    engagementRange: engagementRange,
+    coherencyViolations: coherencyViolations,
+    isEngaged: isEngaged,
+    engagedWith: engagedWith,
+    moveToward: moveToward,
+    moveTo: moveTo,
+    inchesToPosDelta: inchesToPosDelta,
+    effectiveSaveOf: effectiveSaveOf,
+    countSuccesses: countSuccesses,
+    rollAttackSequence: rollAttackSequence,
+    applyDamage: applyDamage,
+    controlScore: controlScore,
+    moralCheck: moralCheck,
+    beginTurnFlags: beginTurnFlags,
+    ensureTurnFlags: ensureTurnFlags,
+    remainingMove: remainingMove,
+    canMove: canMove,
+    canAdvance: canAdvance,
+    canFallBack: canFallBack,
+    canShoot: canShoot,
+    canCharge: canCharge,
+    canFight: canFight
+  };
+});

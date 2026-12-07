@@ -1,0 +1,528 @@
+{
+  "campaign": {
+    "id": "ruche-de-cendre",
+    "name": "La Ruche de Cendre",
+    "blurb": "Six missions pour rejeter la Ruche du secteur de Cendre. Progression persistante : XP, rangs, blessures, réquisition.",
+    "victory": "Terminer au moins 4 des 6 missions avec plus de victoires que de défaites."
+  },
+  "missions": [
+    {
+      "id": "m1",
+      "index": 1,
+      "name": "Mission 1 — Reconnaissance en ruines",
+      "shortName": "Reconnaissance en ruines",
+      "briefing": "Les Flame Bearers sondent un secteur en ruines. La Ruche envoie des éclaireurs. Tenir les objectifs jusqu'à la fin du round 4.",
+      "rounds": 4,
+      "pointsBudget": 750,
+      "table": {
+        "default": "44x30",
+        "sizes": [
+          "30x22",
+          "44x30",
+          "60x44"
+        ]
+      },
+      "deployment": {
+        "sm": {
+          "zone": "Bord sud (y 80-95)",
+          "note": "Déployez vos unités dans la zone y 80-95.",
+          "yMin": 80,
+          "yMax": 95
+        },
+        "tyr": {
+          "zone": "Bord nord (y 5-20)",
+          "note": "Les Tyranides se déploient automatiquement (y 5-20).",
+          "yMin": 5,
+          "yMax": 20
+        }
+      },
+      "objectives": [
+        {
+          "id": "obj-a",
+          "name": "Relique en ruines",
+          "x": 30,
+          "y": 50
+        },
+        {
+          "id": "obj-b",
+          "name": "Nœud de spores",
+          "x": 70,
+          "y": 50
+        }
+      ],
+      "terrain": {
+        "count": 7,
+        "types": [
+          "building",
+          "ruin",
+          "ruin",
+          "barricade",
+          "barricade",
+          "forest"
+        ]
+      },
+      "missionRule": "Terrain généré au début de la bataille : reproduisez le plan de table sur votre table réelle.",
+      "victory": {
+        "primary": "À la fin de chaque round, 5 PV par objectif contrôlé.",
+        "end": "Au round 4, le camp avec le plus de PV gagne. Égalité = match nul."
+      },
+      "rewards": {
+        "win": 3,
+        "loss": 1,
+        "objective": 1
+      }
+    },
+    {
+      "id": "m2",
+      "index": 2,
+      "name": "Mission 2 — Le Nœud de spores",
+      "shortName": "Le Nœud de spores",
+      "briefing": "Un nœud biologique s'est enraciné au centre du secteur. Les Tyranides y envoient des renforts depuis le round 2. Prenez et tenez le nœud.",
+      "rounds": 5,
+      "pointsBudget": 1000,
+      "table": {
+        "default": "44x30",
+        "sizes": [
+          "30x22",
+          "44x30",
+          "60x44"
+        ]
+      },
+      "deployment": {
+        "sm": {
+          "zone": "Bord sud (y 80-95)",
+          "note": "Déployez vos unités dans la zone y 80-95.",
+          "yMin": 80,
+          "yMax": 95
+        },
+        "tyr": {
+          "zone": "Bord nord (y 5-20)",
+          "note": "Les Tyranides se déploient automatiquement (y 5-20).",
+          "yMin": 5,
+          "yMax": 20
+        }
+      },
+      "objectives": [
+        {
+          "id": "obj-node",
+          "name": "Nœud de spores (3 obj.)",
+          "x": 50,
+          "y": 50
+        },
+        {
+          "id": "obj-w",
+          "name": "Crête ouest",
+          "x": 22,
+          "y": 35
+        },
+        {
+          "id": "obj-e",
+          "name": "Crête est",
+          "x": 78,
+          "y": 65
+        }
+      ],
+      "terrain": {
+        "count": 9,
+        "types": [
+          "building",
+          "building",
+          "ruin",
+          "ruin",
+          "barricade",
+          "barricade",
+          "forest",
+          "forest"
+        ]
+      },
+      "reserves": [
+        {
+          "round": 2,
+          "side": "TYR",
+          "ids": [
+            "000000469",
+            "000000468"
+          ],
+          "note": "Vague d'essaim venue du bord nord."
+        },
+        {
+          "round": 3,
+          "side": "TYR",
+          "ids": [
+            "000000469"
+          ],
+          "note": "Seconde vague d'essaim."
+        }
+      ],
+      "missionRule": "Réserves tyranides : les unités listées arrivent en bordure nord au début des rounds indiqués (déplacez-les à la main sur la table).",
+      "victory": {
+        "primary": "5 PV par objectif contrôlé en fin de round ; le Nœud de spores compte 3 objectifs (15 PV) s'il est uniquement détenu par les Flame Bearers.",
+        "end": "Au round 5, le camp avec le plus de PV gagne."
+      },
+      "rewards": {
+        "win": 4,
+        "loss": 1,
+        "objective": 1
+      }
+    },
+    {
+      "id": "m3",
+      "index": 3,
+      "name": "Mission 3 — Embuscade",
+      "shortName": "Embuscade",
+      "briefing": "Déploiement réduit : vos Flame Bearers n'occupent qu'une poignée de ruines au sud. Les Tyranides se divisent en deux groupes sur les flancs et encerclent la position.",
+      "rounds": 4,
+      "pointsBudget": 1000,
+      "table": {
+        "default": "44x30",
+        "sizes": [
+          "30x22",
+          "44x30",
+          "60x44"
+        ]
+      },
+      "deployment": {
+        "sm": {
+          "zone": "Poignée sud (x 35-65, y 82-95)",
+          "note": "Déployez uniquement entre x 35 et 65, y 82-95.",
+          "xMin": 35,
+          "xMax": 65,
+          "yMin": 82,
+          "yMax": 95
+        },
+        "tyr": {
+          "zone": "Deux flancs nord (x 0-30 et x 70-100)",
+          "note": "Tyranides sur les deux flancs nord.",
+          "yMin": 5,
+          "yMax": 25,
+          "split": true
+        }
+      },
+      "objectives": [
+        {
+          "id": "obj-s",
+          "name": "Position tenue",
+          "x": 50,
+          "y": 80
+        },
+        {
+          "id": "obj-w",
+          "name": "Passage ouest",
+          "x": 18,
+          "y": 45
+        },
+        {
+          "id": "obj-e",
+          "name": "Passage est",
+          "x": 82,
+          "y": 45
+        }
+      ],
+      "terrain": {
+        "count": 10,
+        "types": [
+          "ruin",
+          "ruin",
+          "ruin",
+          "building",
+          "building",
+          "barricade",
+          "barricade",
+          "forest"
+        ]
+      },
+      "missionRule": "Déploiement SM réduit. Les Tyranides se déploient sur les deux flancs nord : placez un groupe à gauche, un groupe à droite.",
+      "victory": {
+        "primary": "5 PV par objectif contrôlé en fin de round.",
+        "end": "Au round 4, le camp avec le plus de PV gagne. Si les Flame Bearers tiennent « Position tenue » à la fin du round 4 : +10 PV."
+      },
+      "rewards": {
+        "win": 4,
+        "loss": 1,
+        "objective": 1
+      }
+    },
+    {
+      "id": "m4",
+      "index": 4,
+      "name": "Mission 4 — La Brèche",
+      "shortName": "La Brèche",
+      "briefing": "Une ligne de défense tiendra cinq rounds contre des vagues tyranides successives. Chaque vague apparaît en bordure nord. Tenir jusqu'au bout.",
+      "rounds": 5,
+      "pointsBudget": 1250,
+      "table": {
+        "default": "44x30",
+        "sizes": [
+          "30x22",
+          "44x30",
+          "60x44"
+        ]
+      },
+      "deployment": {
+        "sm": {
+          "zone": "Ligne sud (y 70-95)",
+          "note": "Déployez vos unités entre y 70 et 95.",
+          "yMin": 70,
+          "yMax": 95
+        },
+        "tyr": {
+          "zone": "Bord nord (y 5-18)",
+          "note": "Vagues tyranides depuis le bord nord.",
+          "yMin": 5,
+          "yMax": 18
+        }
+      },
+      "objectives": [
+        {
+          "id": "obj-line",
+          "name": "Ligne de défense",
+          "x": 50,
+          "y": 65
+        },
+        {
+          "id": "obj-w",
+          "name": "Aile ouest",
+          "x": 25,
+          "y": 65
+        },
+        {
+          "id": "obj-e",
+          "name": "Aile est",
+          "x": 75,
+          "y": 65
+        }
+      ],
+      "terrain": {
+        "count": 11,
+        "types": [
+          "building",
+          "building",
+          "ruin",
+          "ruin",
+          "ruin",
+          "barricade",
+          "barricade",
+          "barricade",
+          "forest"
+        ]
+      },
+      "reserves": [
+        {
+          "round": 1,
+          "side": "TYR",
+          "ids": [
+            "000000469"
+          ],
+          "note": "Vague 1 : Hormagaunts."
+        },
+        {
+          "round": 2,
+          "side": "TYR",
+          "ids": [
+            "000000468"
+          ],
+          "note": "Vague 2 : Termagants."
+        },
+        {
+          "round": 3,
+          "side": "TYR",
+          "ids": [
+            "000000469",
+            "000000468"
+          ],
+          "note": "Vague 3 : essaim mixte."
+        },
+        {
+          "round": 4,
+          "side": "TYR",
+          "ids": [
+            "000000490"
+          ],
+          "note": "Vague 4 : Carnifexes."
+        }
+      ],
+      "missionRule": "Défense : les vagues tyranides arrivent en bordure nord au début des rounds indiqués (déplacez-les à la main). Ne pas retirer les unités tyranides détruites du compteur de points de la mission.",
+      "victory": {
+        "primary": "5 PV par objectif contrôlé en fin de round + 5 PV par vague tyranide entièrement détruite.",
+        "end": "Au round 5, le camp avec le plus de PV gagne. Si les Flame Bearers tiennent la ligne : +15 PV."
+      },
+      "rewards": {
+        "win": 5,
+        "loss": 2,
+        "objective": 1
+      }
+    },
+    {
+      "id": "m5",
+      "index": 5,
+      "name": "Mission 5 — Chasse au Synapse",
+      "shortName": "Chasse au Synapse",
+      "briefing": "Un relais synaptique dirige l'essaim. Éliminez les unités Synapse : chaque synapse détruite brise la cohésion de la Ruche.",
+      "rounds": 5,
+      "pointsBudget": 1500,
+      "table": {
+        "default": "44x30",
+        "sizes": [
+          "44x30",
+          "60x44"
+        ]
+      },
+      "deployment": {
+        "sm": {
+          "zone": "Bord sud (y 78-95)",
+          "note": "Déployez vos unités dans la zone y 78-95.",
+          "yMin": 78,
+          "yMax": 95
+        },
+        "tyr": {
+          "zone": "Bord nord (y 5-22)",
+          "note": "Les Tyranides se déploient automatiquement (y 5-22).",
+          "yMin": 5,
+          "yMax": 22
+        }
+      },
+      "objectives": [
+        {
+          "id": "obj-relay",
+          "name": "Relais synaptique",
+          "x": 50,
+          "y": 35
+        },
+        {
+          "id": "obj-w",
+          "name": "Veille ouest",
+          "x": 20,
+          "y": 60
+        },
+        {
+          "id": "obj-e",
+          "name": "Veille est",
+          "x": 80,
+          "y": 60
+        }
+      ],
+      "terrain": {
+        "count": 9,
+        "types": [
+          "building",
+          "building",
+          "ruin",
+          "ruin",
+          "barricade",
+          "forest",
+          "forest"
+        ]
+      },
+      "missionRule": "",
+      "victory": {
+        "primary": "5 PV par objectif contrôlé en fin de round + 10 PV par unité Synapse tyranide détruite.",
+        "end": "Au round 5, le camp avec le plus de PV gagne."
+      },
+      "rewards": {
+        "win": 5,
+        "loss": 2,
+        "objective": 2
+      }
+    },
+    {
+      "id": "m6",
+      "index": 6,
+      "name": "Mission 6 — Le Cœur de la Ruche",
+      "shortName": "Le Cœur de la Ruche",
+      "briefing": "Finale : la Ruche engage son cœur de biomasse, protégé par un essaim massif. Six rounds pour conclure l'arc de la campagne.",
+      "rounds": 6,
+      "pointsBudget": 2000,
+      "table": {
+        "default": "60x44",
+        "sizes": [
+          "44x30",
+          "60x44"
+        ]
+      },
+      "deployment": {
+        "sm": {
+          "zone": "Bord sud (y 78-95)",
+          "note": "Déployez vos unités dans la zone y 78-95.",
+          "yMin": 78,
+          "yMax": 95
+        },
+        "tyr": {
+          "zone": "Bord nord (y 5-22)",
+          "note": "La Ruche se déploie au nord.",
+          "yMin": 5,
+          "yMax": 22
+        }
+      },
+      "objectives": [
+        {
+          "id": "obj-heart",
+          "name": "Cœur de la Ruche",
+          "x": 50,
+          "y": 30
+        },
+        {
+          "id": "obj-w",
+          "name": "Foyer ouest",
+          "x": 25,
+          "y": 55
+        },
+        {
+          "id": "obj-e",
+          "name": "Foyer est",
+          "x": 75,
+          "y": 55
+        },
+        {
+          "id": "obj-s",
+          "name": "Retraite sud",
+          "x": 50,
+          "y": 80
+        }
+      ],
+      "terrain": {
+        "count": 12,
+        "types": [
+          "building",
+          "building",
+          "building",
+          "ruin",
+          "ruin",
+          "ruin",
+          "barricade",
+          "barricade",
+          "forest",
+          "forest"
+        ]
+      },
+      "reserves": [
+        {
+          "round": 3,
+          "side": "TYR",
+          "ids": [
+            "000000490"
+          ],
+          "note": "Contre-attaque : Carnifexes."
+        },
+        {
+          "round": 5,
+          "side": "TYR",
+          "ids": [
+            "000000469",
+            "000000469"
+          ],
+          "note": "Dernier essaim."
+        }
+      ],
+      "missionRule": "Finale : les réserves tyranides arrivent aux rounds indiqués. Le « Cœur de la Ruche » compte double s'il est contrôlé par les Flame Bearers en fin de round.",
+      "victory": {
+        "primary": "5 PV par objectif contrôlé en fin de round (10 PV pour le Cœur de la Ruche).",
+        "end": "Au round 6, le camp avec le plus de PV gagne la campagne si les Flame Bearers mènent."
+      },
+      "rewards": {
+        "win": 8,
+        "loss": 3,
+        "objective": 2
+      }
+    }
+  ]
+}

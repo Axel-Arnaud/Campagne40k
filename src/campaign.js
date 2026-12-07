@@ -1,0 +1,279 @@
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.FFHMCampaign = factory();
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  /**
+   * campaign.js — progression persistante de la campagne « La Ruche de Cendre ».
+   *
+   * Le camp des Flame Bearers est un *pool* d'unités qui vit entre les
+   * missions : XP, rangs, blessures persistantes, réquisition. Chaque mission
+   * on compose une nouvelle liste à partir du pool, puis les pertes et les
+   * victoires sont reportées.
+   *
+   * Modèle (localStorage `ffh-mind.campaign.v1`, version 1) :
+   *   {
+   *     version: 1,
+   *     campaignId: 'ruche-de-cendre',
+   *     missionIndex: 1,              // prochaine mission à jouer (1..6)
+   *     requisition: 0,
+   *     results: { m1: { outcome:'win'|'loss'|'draw', sm, tyr, round } },
+   *     pool: [{ datasheetId, name, xp, rank, woundsBonus, kills, missions,
+   *              honours:[string], casualty:bool }]
+   *   }
+   */
+
+  var XP = {
+    kill: 10,            // destruction d'une unité ennemie
+    objective: 15,       // objectif tenu en fin de round
+    survive: 10,         // unité encore en vie à la fin de la mission
+    missionWin: 50,
+    missionLoss: 20,
+    missionDraw: 30
+  };
+
+  var RANKS = [
+    { id: 'recrue', name: 'Recrue', at: 0, woundsBonus: 0, requisition: 0 },
+    { id: 'veteran', name: 'Vétéran', at: 60, woundsBonus: 1, requisition: 1 },
+    { id: 'elite', name: 'Élite', at: 150, woundsBonus: 1, requisition: 2 },
+    { id: 'champion', name: 'Champion du Chapitre', at: 300, woundsBonus: 2, requisition: 3 },
+    { id: 'legionnaire', name: 'Légende du Chapitre', at: 500, woundsBonus: 2, requisition: 4 }
+  ];
+
+  var REQUISITION = {
+    objective: 1,
+    winBonus: 3,
+    loss: 1
+  };
+
+  function rankOf(xp) {
+    var n = Number(xp) || 0;
+    var r = RANKS[0];
+    for (var i = 0; i < RANKS.length; i += 1) if (n >= RANKS[i].at) r = RANKS[i];
+    return r;
+  }
+
+  function newCampaign() {
+    return {
+      version: 1,
+      campaignId: 'ruche-de-cendre',
+      missionIndex: 1,
+      requisition: 0,
+      results: {},
+      pool: []
+    };
+  }
+
+  function isCampaign(data) {
+    return !!data && typeof data === 'object' && data.version === 1 && Array.isArray(data.pool);
+  }
+
+  function entryOf(camp, datasheetId) {
+    if (!camp || !Array.isArray(camp.pool)) return null;
+    for (var i = 0; i < camp.pool.length; i += 1) {
+      if (camp.pool[i].datasheetId === datasheetId) return camp.pool[i];
+    }
+    return null;
+  }
+
+  function ensureEntry(camp, datasheetId, name) {
+    var e = entryOf(camp, datasheetId);
+    if (e) return e;
+    e = {
+      datasheetId: datasheetId,
+      name: name || datasheetId,
+      xp: 0,
+      rank: RANKS[0].id,
+      woundsBonus: 0,
+      kills: 0,
+      missions: 0,
+      honours: [],
+      casualty: false
+    };
+    camp.pool.push(e);
+    return e;
+  }
+
+  /**
+   * Ajoute de l'XP, recalcule le rang, renvoie l'événement de progression.
+   * @returns {{xp:number,before:string,after:string,rankedUp:boolean}}
+   */
+  function gainXp(camp, datasheetId, amount, reason) {
+    var e = ensureEntry(camp, datasheetId, null);
+    var before = rankOf(e.xp);
+    e.xp = Math.max(0, e.xp + (Number(amount) || 0));
+    if (reason) e.lastReason = reason;
+    var after = rankOf(e.xp);
+    e.rank = after.id;
+    e.woundsBonus = after.woundsBonus;
+    return { xp: e.xp, before: before.name, after: after.name, rankedUp: before.id !== after.id, reason: reason || '' };
+  }
+
+  function addKill(camp, datasheetId) {
+    var e = ensureEntry(camp, datasheetId, null);
+    e.kills = (e.kills || 0) + 1;
+  }
+
+  function addHonour(camp, datasheetId, honours) {
+    var e = ensureEntry(camp, datasheetId, null);
+    (honours || []).forEach(function (h) {
+      if (e.honours.indexOf(h) === -1) e.honours.push(h);
+    });
+  }
+
+  /**
+   * Fin de mission : XP de survie, réquisition, déblocage de la mission
+   * suivante, marquage des pertes dans le pool.
+   * @param {object} camp campagne
+   * @param {object} battle bataille terminée
+   * @param {object} opts { outcome:'win'|'loss'|'draw', objectivesHeld:number }
+   * @returns {object} résumé { outcome, xpTotal, requisitionGained, missionIndex, nextUnlocked }
+   */
+  function endMission(camp, battle, opts) {
+    var o = opts || {};
+    var outcome = o.outcome || 'draw';
+    var missionId = battle.missionId;
+    var rewards = battle._missionRewards || null;
+    var xpTotal = 0;
+    var rankedUps = [];
+
+    var smUnits = (battle.units || []).filter(function (u) { return u.side === 'SM'; });
+    var aliveSM = smUnits.filter(function (u) { return u.woundsRemaining > 0; });
+    var objectivesHeld = Number(o.objectivesHeld) || 0;
+
+    // 1) XP de survie (+XP.survive) pour chaque unité SM vivante ; marquage pertes
+    smUnits.forEach(function (u) {
+      var e = entryOf(camp, u.datasheetId);
+      if (!e) e = ensureEntry(camp, u.datasheetId, u.name);
+      e.missions = (e.missions || 0) + 1;
+      if (u.woundsRemaining > 0) {
+        var res = gainXp(camp, u.datasheetId, XP.survive, 'Survie de la mission');
+        xpTotal += XP.survive;
+        if (res.rankedUp) rankedUps.push(e.name + ' → ' + res.after);
+        if (e.casualty) e.casualty = false; // remis sur pied
+      } else {
+        e.casualty = true;
+        e.casualtyMission = missionId;
+        e.casualtyRound = battle.round;
+      }
+    });
+
+    // 2) XP objectifs (+XP.objective par objectif tenu, réparti sur les vivants)
+    if (objectivesHeld > 0 && aliveSM.length) {
+      var objTotal = XP.objective * objectivesHeld;
+      var share = objTotal / aliveSM.length;
+      aliveSM.forEach(function (u) {
+        var e = entryOf(camp, u.datasheetId);
+        var res = gainXp(camp, u.datasheetId, share, 'Objectif tenu');
+        if (res.rankedUp && e) rankedUps.push(e.name + ' → ' + res.after);
+      });
+      xpTotal += objTotal;
+    }
+
+    // 3) XP de mission (+XP.missionWin/Loss/Draw pour chaque vivant)
+    var missionXp = (outcome === 'win') ? XP.missionWin
+      : (outcome === 'loss' ? XP.missionLoss : XP.missionDraw);
+    if (aliveSM.length && missionXp) {
+      aliveSM.forEach(function (u) {
+        var e = entryOf(camp, u.datasheetId);
+        var res = gainXp(camp, u.datasheetId, missionXp, 'Mission ' + outcome);
+        if (res.rankedUp && e) rankedUps.push(e.name + ' → ' + res.after);
+      });
+      xpTotal += missionXp * aliveSM.length;
+    }
+
+    // Réquisition : récompense de mission si elle existe, sinon base.
+    var req = 0;
+    if (rewards) {
+      req += (outcome === 'win' ? Number(rewards.win || 0)
+        : (outcome === 'loss' ? Number(rewards.loss || 0) : 0));
+      req += objectivesHeld * Number(rewards.objective !== undefined ? rewards.objective : REQUISITION.objective);
+    } else {
+      req += (outcome === 'win' ? REQUISITION.winBonus
+        : (outcome === 'loss' ? REQUISITION.loss : 0));
+      req += objectivesHeld * REQUISITION.objective;
+    }
+    // bonus de rang
+    aliveSM.forEach(function (u) {
+      var e = entryOf(camp, u.datasheetId);
+      req += rankOf(e ? (e.xp || 0) : 0).requisition;
+    });
+    camp.requisition = Math.max(0, (camp.requisition || 0) + req);
+
+    // Résultat + déblocage
+    camp.results[missionId] = {
+      outcome: outcome,
+      sm: battle.score ? battle.score.SM : 0,
+      tyr: battle.score ? battle.score.TYR : 0,
+      round: battle.round,
+      requisition: req,
+      at: Date.now()
+    };
+    var missionIndex = Number(battle.missionIndex) || camp.missionIndex || 1;
+    var nextIndex = Math.min(6, missionIndex + 1);
+    if (nextIndex > camp.missionIndex) camp.missionIndex = nextIndex;
+
+    // Honneurs
+    if (outcome === 'win') {
+      aliveSM.forEach(function (u) {
+        addHonour(camp, u.datasheetId, ['Vétéran de ' + (battle.missionName || missionId)]);
+      });
+    }
+
+    return {
+      outcome: outcome,
+      xpTotal: xpTotal,
+      requisitionGained: req,
+      requisitionTotal: camp.requisition,
+      missionIndex: missionIndex,
+      nextUnlocked: camp.missionIndex,
+      rankedUps: rankedUps
+    };
+  }
+
+  function outcomeOf(score) {
+    if (!score) return 'draw';
+    if (score.SM > score.TYR) return 'win';
+    if (score.TYR > score.SM) return 'loss';
+    return 'draw';
+  }
+
+  /** Mission débloquée ? (index 1-based) */
+  function missionUnlocked(camp, index) {
+    if (!camp) return index === 1;
+    return index <= (camp.missionIndex || 1);
+  }
+
+  /** Progression totale du pool (affichage). */
+  function poolSummary(camp) {
+    var out = { units: 0, xp: 0, kills: 0, casualties: 0, maxRank: RANKS[0] };
+    (camp.pool || []).forEach(function (e) {
+      out.units += 1;
+      out.xp += Number(e.xp) || 0;
+      out.kills += Number(e.kills) || 0;
+      if (e.casualty) out.casualties += 1;
+      var r = rankOf(e.xp);
+      if (r.at > out.maxRank.at) out.maxRank = r;
+    });
+    return out;
+  }
+
+  return {
+    XP: XP,
+    RANKS: RANKS,
+    REQUISITION: REQUISITION,
+    rankOf: rankOf,
+    newCampaign: newCampaign,
+    isCampaign: isCampaign,
+    entryOf: entryOf,
+    ensureEntry: ensureEntry,
+    gainXp: gainXp,
+    addKill: addKill,
+    addHonour: addHonour,
+    endMission: endMission,
+    outcomeOf: outcomeOf,
+    missionUnlocked: missionUnlocked,
+    poolSummary: poolSummary
+  };
+});
