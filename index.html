@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b0f14">
 <meta name="color-scheme" content="dark">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; img-src 'self' data:; style-src 'sha256-iARqW1n+IqiTZR2yrtlkpTiVLx+Dvob3sWQanFpJDQc='; script-src 'self' 'sha256-8knpAjn5w1e6UQpuKmi9hczQHc4h3G5BWBheUcHI2gU=' 'sha256-ZmeOg2RXEAFIcyFsXXoon1vaYB3QlR/C18esXvjYrAk='; worker-src 'self'; manifest-src 'self'; connect-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; img-src 'self' data:; style-src 'sha256-qCGTZJKpqst0x5Qr4shykfyvw5rGwNiamS57sVs5DLA='; script-src 'self' 'sha256-8knpAjn5w1e6UQpuKmi9hczQHc4h3G5BWBheUcHI2gU=' 'sha256-4WOrqyq1Y6MZGKNtjNVlcfIWb1CBoI2rv1B+iAL8+Ks='; worker-src 'self'; manifest-src 'self'; connect-src 'self'">
 <title>FLAME BEARERS — HIVE MIND</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="apple-touch-icon" href="./icons/icon-192.png">
@@ -482,7 +482,15 @@ p { margin: 8px 0; }
 .unit-list-section[open] > .unit-list-title { margin-bottom: 0.5rem; }
 .unit-entry summary { list-style-position: inside; }
 .unit-entry summary::-webkit-details-marker { display: inline-block; }
-</style>
+
+/* Carte verrouillee : les gestes sont inertes, la page reste defilable. */
+.board-viewport.map-locked,
+.board-viewport.map-locked .board,
+.board-viewport.map-locked .marker { touch-action: pan-y; }
+.board-viewport.map-locked .marker-unit { cursor: default; }
+
+/* Le plateau occupe tout le viewport proportionnel ; mobile ne coupe pas la table. */
+.board-viewport .board { height: 100%; min-height: 0; }</style>
 </head>
 <body>
 <div id="app"></div>
@@ -1969,6 +1977,7 @@ p { margin: 8px 0; }
   var CAMPAIGN_KEY = 'ffh-mind.campaign.v1';
   var SAVE_VERSION = 5;
   var SNAP = 0.5; // inches
+  var _activeDragListeners = null;
 
   var state = {
     screen: 'home',
@@ -1986,6 +1995,7 @@ p { margin: 8px 0; }
       zoom: 1,
       panX: 0,
       panY: 0,
+      mapLocked: false,
       selectedMissionId: null,
       tableSize: '44x30',
       terrainSeed: '',
@@ -2632,18 +2642,67 @@ p { margin: 8px 0; }
 
   function boardPosFromEvent(evt, boardEl) {
     var rect = boardEl.getBoundingClientRect();
-    var x = ((evt.clientX - rect.left) / rect.width) * 100;
-    var y = ((evt.clientY - rect.top) / rect.height) * 100;
+    var clientX = evt ? evt.clientX : NaN;
+    var clientY = evt ? evt.clientY : NaN;
+    if (!rect || !isFinite(clientX) || !isFinite(clientY)) return null;
+    if (!isFinite(rect.left) || !isFinite(rect.top) || !isFinite(rect.width) || !isFinite(rect.height) || !(rect.width > 0) || !(rect.height > 0)) return null;
+    var x = ((clientX - rect.left) / rect.width) * 100;
+    var y = ((clientY - rect.top) / rect.height) * 100;
+    if (!isFinite(x) || !isFinite(y)) return null;
     return { x: E.clamp(x, 0, 100), y: E.clamp(y, 0, 100) };
   }
 
   function snapPos(pos) {
+    if (!pos || !isFinite(pos.x) || !isFinite(pos.y)) return null;
     var ix = snapInches(pos.x / 100 * TW());
     var iy = snapInches(pos.y / 100 * TH());
+    if (!isFinite(ix) || !isFinite(iy)) return null;
     return inchesToBoard(ix, iy);
   }
 
+  function clampDragPosition(battle, unit, drag, rawPos) {
+    if (!battle || !unit || !rawPos || !isFinite(rawPos.x) || !isFinite(rawPos.y)) return null;
+    var pos = { x: rawPos.x, y: rawPos.y };
+
+    if (battle.phase === 'player' && battle.playerStep === 'move') {
+      pos.x = E.clamp(pos.x, 2, 98);
+      pos.y = E.clamp(pos.y, 2, 98);
+      var baseM = getMove(unit);
+      var modeNow = (drag && drag.mode) || 'move';
+      var maxTotal = baseM;
+      if (modeNow === 'advance') {
+        var advRoll = (unit.turn && (unit.turn._advanceRoll || unit.turn.advanceRoll)) || 0;
+        maxTotal = advRoll ? (baseM + advRoll) : 0;
+      }
+      var remaining = Math.max(0, maxTotal - ((unit.turn && unit.turn.movedInches) || 0));
+      var startP = (drag && drag.startPos) || { x: unit.pos.x, y: unit.pos.y };
+      var dx = (pos.x - startP.x) / 100 * TW();
+      var dy = (pos.y - startP.y) / 100 * TH();
+      var d = Math.sqrt(dx * dx + dy * dy);
+      if (d > remaining && d > 0) {
+        var ratio = remaining / d;
+        var limited = snapPos(inchesToBoard(startP.x / 100 * TW() + dx * ratio, startP.y / 100 * TH() + dy * ratio));
+        if (!limited) return null;
+        pos = limited;
+      }
+      pos.x = E.clamp(pos.x, 2, 98);
+      pos.y = E.clamp(pos.y, 2, 98);
+    }
+
+    if (battle.phase === 'deploy') {
+      var mission = getMission(battle.missionId);
+      var zone = mission && mission.deployment && mission.deployment.sm;
+      if (zone) {
+        pos.y = E.clamp(pos.y, zone.yMin, zone.yMax);
+        if (zone.xMin !== undefined) pos.x = E.clamp(pos.x, zone.xMin, zone.xMax);
+      }
+    }
+    if (!isFinite(pos.x) || !isFinite(pos.y)) return null;
+    return pos;
+  }
+
   function canDeployAt(battle, unit, pos) {
+    if (!pos || !isFinite(pos.x) || !isFinite(pos.y)) return { ok: false, reason: 'Position invalide.' };
     var mission = getMission(battle.missionId);
     var dep = mission && mission.deployment ? mission.deployment.sm : null;
     if (dep) {
@@ -2681,54 +2740,24 @@ p { margin: 8px 0; }
     };
   }
 
-  function updateDrag(evt) {
-    var drag = state.ui.drag;
-    var b = state.battle;
-    if (!drag || !b) return;
-    var unit = b.units.find(function (u) { return u.id === drag.unitId; });
-    if (!unit) return;
-    var pos = snapPos(boardPosFromEvent(evt, drag.boardEl));
-    // during move, clamp to max distance
-    if (b.phase === 'player' && b.playerStep === 'move') {
-      var max = getMove(unit) + (drag.mode === 'advance' ? (unit.turn._advanceRoll || 0) : 0);
-      if (drag.mode === 'advance' && !unit.turn._advanceRoll) {
-        // don't move until advance roll made
-        max = 0;
-      }
-      var start = drag.startPos;
-      var dx = (pos.x - start.x) / 100 * TW();
-      var dy = (pos.y - start.y) / 100 * TH();
-      var d = Math.sqrt(dx * dx + dy * dy);
-      if (d > max && d > 0) {
-        var ratio = max / d;
-        var ix = start.x / 100 * TW() + dx * ratio;
-        var iy = start.y / 100 * TH() + dy * ratio;
-        pos = snapPos(inchesToBoard(ix, iy));
-      }
-    }
-    // during deploy, constrain to zone
-    if (b.phase === 'deploy') {
-      var dep = canDeployAt(b, unit, pos);
-      if (!dep.ok) {
-        var mission = getMission(b.missionId);
-        var zone = mission.deployment.sm;
-        pos.y = E.clamp(pos.y, zone.yMin, zone.yMax);
-      }
-    }
-    unit.pos = { x: pos.x, y: pos.y };
-    render();
-  }
-
   function endDrag(evt) {
     var drag = state.ui.drag;
     var b = state.battle;
     if (!drag || !b) { state.ui.drag = null; return; }
     var unit = b.units.find(function (u) { return u.id === drag.unitId; });
-    state.ui.drag = null;
-    if (!unit) { render(); return; }
+    if (!unit) { state.ui.drag = null; render(); return; }
 
-    var boardEl = document.getElementById('game-board') || drag.boardEl;
-    var pos = snapPos(boardPosFromEvent(evt, boardEl));
+    if (state.ui.mapLocked) { abortDrag(); render(); return; }
+    state.ui.drag = null;
+
+    // Drop WYSIWYG : le relâchement conserve la dernière position prévisualisée.
+    // Ne pas recalculer depuis pointerup : les coordonnées mobiles sont capricieuses
+    // et le render() de départ a recréé le marqueur qui détenait la capture.
+    var pos = { x: unit.pos.x, y: unit.pos.y };
+    if (!isFinite(pos.x) || !isFinite(pos.y)) {
+      unit.pos = { x: drag.startPos.x, y: drag.startPos.y };
+      render(); return;
+    }
     if (b.phase === 'deploy') {
       var dep = canDeployAt(b, unit, pos);
       if (!dep.ok) {
@@ -2759,8 +2788,11 @@ p { margin: 8px 0; }
 
   function handleBoardClick(evt, boardEl) {
     var b = state.battle;
-    if (!b) return;
-    var pos = snapPos(boardPosFromEvent(evt, boardEl));
+    if (!b || state.ui.mapLocked) return;
+    var rawEventPos = boardPosFromEvent(evt, boardEl);
+    if (!rawEventPos) return;
+    var pos = snapPos(rawEventPos);
+    if (!pos) return;
     if (b.phase === 'deploy') {
       var unit = b.units.find(function (u) { return u.id === state.ui.selectedUnitId && u.side === 'SM'; });
       if (!unit) { logEvent(b, 'Sélectionnez une unité SM puis cliquez sur la zone sud.'); save(); render(); return; }
@@ -2782,20 +2814,56 @@ p { margin: 8px 0; }
       save(); render();
     }
   }
-  function cancelDrag() {
+  function releaseDragListeners() {
+    var listeners = _activeDragListeners;
+    if (!listeners) return;
+    _activeDragListeners = null;
+    window.removeEventListener('pointermove', listeners.move);
+    window.removeEventListener('pointerup', listeners.up);
+    window.removeEventListener('pointercancel', listeners.cancel);
+    window.removeEventListener('mousemove', listeners.move);
+    window.removeEventListener('mouseup', listeners.up);
+    document.removeEventListener('pointermove', listeners.move);
+    document.removeEventListener('pointerup', listeners.up);
+    document.removeEventListener('pointercancel', listeners.cancel);
+    document.removeEventListener('mousemove', listeners.move);
+    document.removeEventListener('mouseup', listeners.up);
+  }
+
+  function abortDrag() {
     var drag = state.ui.drag;
     var b = state.battle;
-    if (!drag || !b) return;
-    var unit = b.units.find(function (u) { return u.id === drag.unitId; });
-    if (unit) unit.pos = { x: drag.startPos.x, y: drag.startPos.y };
+    if (drag && b) {
+      var unit = (b.units || []).find(function (u) { return u.id === drag.unitId; });
+      if (unit && drag.startPos) unit.pos = { x: drag.startPos.x, y: drag.startPos.y };
+    }
     state.ui.drag = null;
+    state.ui._pendingDrag = null;
+    state.ui._dragStarted = false;
+    state.ui._didDrag = false;
+    state.ui._suppressBoardClickUntil = 0;
+    releaseDragListeners();
+  }
+
+  function cancelDrag() {
+    abortDrag();
+    render();
+  }
+
+  function toggleMapLocked() {
+    var locked = !state.ui.mapLocked;
+    if (locked) abortDrag();
+    state.ui.mapLocked = locked;
     render();
   }
 
   function finalizeMove(battle, unit, startPos, destPos, mode) {
     E.ensureTurnFlags(unit);
     if (!isAlive(unit)) return { ok: false, error: 'Unité détruite.' };
-    var engaged = E.isEngaged(unit, battle);
+    if (!startPos || !destPos || !isFinite(startPos.x) || !isFinite(startPos.y) || !isFinite(destPos.x) || !isFinite(destPos.y)) return { ok: false, error: 'Position invalide.' };
+    destPos = { x: E.clamp(destPos.x, 2, 98), y: E.clamp(destPos.y, 2, 98) };
+    var unitAtStart = Object.assign({}, unit, { pos: { x: startPos.x, y: startPos.y } });
+    var engaged = E.isEngaged(unitAtStart, battle);
     if (mode === 'fallback' && !engaged) return { ok: false, error: 'Repli impossible: unité non engagée.' };
     if (mode !== 'fallback' && engaged) return { ok: false, error: 'Unité engagée: Repli uniquement (ou rester sur place).' };
     if (mode === 'advance' && (unit.turn.movedInches || 0) > 0 && !unit.turn.advanced) return { ok: false, error: 'Cette unité a déjà fait un mouvement normal.' };
@@ -2843,7 +2911,7 @@ p { margin: 8px 0; }
       return { ok: false, error: 'Destination dans un obstacle infranchissable (' + T.TYPES[landed.type].label + ').' };
     }
 
-    unit.pos = { x: E.clamp(destPos.x, 2, 98), y: E.clamp(destPos.y, 2, 98) };
+    unit.pos = { x: destPos.x, y: destPos.y };
     unit.turn.moved = true;
     unit.turn.advanced = (mode === 'advance');
     unit.turn.fellBack = (mode === 'fallback');
@@ -4803,16 +4871,32 @@ p { margin: 8px 0; }
 
     // zoom controls
     var zoomRow = el('div', { className: 'row wrap zoom-row' });
-    zoomRow.appendChild(btn('−', { className: 'small-btn', title: 'Dézoomer', onClick: function () { zoomBy(1 / 1.25); } }));
-    zoomRow.appendChild(btn('+', { className: 'small-btn', title: 'Zoomer', onClick: function () { zoomBy(1.25); } }));
-    zoomRow.appendChild(btn('Recentrer', { className: 'small-btn ghost', onClick: function () { state.ui.zoom = 1; state.ui.panX = 0; state.ui.panY = 0; saveUi(); render(); } }));
+    zoomRow.appendChild(btn('−', { className: 'small-btn', title: 'Dézoomer', disabled: !!state.ui.mapLocked, onClick: function () { zoomBy(1 / 1.25); } }));
+    zoomRow.appendChild(btn('+', { className: 'small-btn', title: 'Zoomer', disabled: !!state.ui.mapLocked, onClick: function () { zoomBy(1.25); } }));
+    zoomRow.appendChild(btn('Recentrer', {
+      className: 'small-btn ghost',
+      disabled: !!state.ui.mapLocked,
+      onClick: function () {
+        if (state.ui.mapLocked) return;
+        state.ui.zoom = 1; state.ui.panX = 0; state.ui.panY = 0; saveUi(); render();
+      }
+    }));
     zoomRow.appendChild(el('span', { className: 'small muted', text: '×' + (state.ui.zoom || 1).toFixed(2) }));
+    var lockMapBtn = btn(state.ui.mapLocked ? '🔓 Déverrouiller la carte' : '🔒 Verrouiller la carte', {
+      className: 'small-btn map-lock-btn',
+      title: 'Figer la carte et les unités pour éviter les gestes accidentels ; laisser la page défilable',
+      ariaLabel: 'Verrouiller ou déverrouiller les mouvements de la carte',
+      onClick: function () { toggleMapLocked(); }
+    });
+    lockMapBtn.setAttribute('aria-pressed', state.ui.mapLocked ? 'true' : 'false');
+    zoomRow.appendChild(lockMapBtn);
     zoomRow.appendChild(btn('Plan de table', { className: 'small-btn ghost', onClick: function () { state.screen = 'plan'; render(); } }));
     card.appendChild(zoomRow);
 
-    var viewport = el('div', { className: 'board-viewport', id: 'board-viewport' });
+    var viewport = el('div', { className: 'board-viewport' + (state.ui.mapLocked ? ' map-locked' : ''), id: 'board-viewport' });
     var board = el('div', { className: 'board', id: 'game-board' });
     var tw = TW(), th = TH();
+    viewport.style.aspectRatio = (tw / th).toString();
     board.style.aspectRatio = (tw / th).toString();
 
     // grid SVG
@@ -4981,7 +5065,7 @@ p { margin: 8px 0; }
     b.units.forEach(function (u) {
       if (!isAlive(u)) return;
       var cls = 'marker marker-unit ' + (u.side === 'SM' ? 'marker-sm' : 'marker-tyr');
-      var canDrag = (b.phase === 'deploy' && u.side === 'SM') || (b.phase === 'player' && b.playerStep === 'move' && u.side === 'SM' && !u.turn.fellBack && !u.turn.charged && !b.pending && (function(){ var baseM=getMove(u); var modeNow=state.ui.moveMode||'move'; var maxT=baseM; if(modeNow==='advance'){ var adv=(u.turn&&(u.turn._advanceRoll||u.turn.advanceRoll))||0; if(!adv) return true; maxT=baseM+adv; } return (maxT - ((u.turn&&u.turn.movedInches)||0)) > 0.05; })());
+      var canDrag = !state.ui.mapLocked && ((b.phase === 'deploy' && u.side === 'SM') || (b.phase === 'player' && b.playerStep === 'move' && u.side === 'SM' && !u.turn.fellBack && !u.turn.charged && !b.pending && (function(){ var baseM=getMove(u); var modeNow=state.ui.moveMode||'move'; var maxT=baseM; if(modeNow==='advance'){ var adv=(u.turn&&(u.turn._advanceRoll||u.turn.advanceRoll))||0; if(!adv) return true; maxT=baseM+adv; } return (maxT - ((u.turn&&u.turn.movedInches)||0)) > 0.05; })()));
       if (canDrag) cls += ' draggable';
       if (state.ui.selectedUnitId === u.id) cls += ' selected-marker';
       var mark = el('div', { className: cls });
@@ -4994,7 +5078,8 @@ p { margin: 8px 0; }
       mark.appendChild(renderUnitIcon(u, iconOff.dx, iconOff.dy));
 
       var begin = function (evt, pointerId) {
-        if (state.ui.drag) return;
+        if (state.ui.mapLocked || state.ui.drag) return;
+        if (!evt || !isFinite(evt.clientX) || !isFinite(evt.clientY)) return;
         state.ui.selectedUnitId = u.id;
         state.ui.moveUnitId = u.id;
         state.ui.moveMode = state.ui.moveMode || 'move';
@@ -5066,12 +5151,15 @@ p { margin: 8px 0; }
 
     // pointer handlers (window-level for reliability)
     function onDragMove(evt) {
+      if (state.ui.mapLocked) return;
+      if (!evt || !isFinite(evt.clientX) || !isFinite(evt.clientY)) return;
       var pending = state.ui._pendingDrag;
       var drag = state.ui.drag;
       if (!drag && pending) {
         if (pending.pointerId !== undefined && evt.pointerId !== undefined && evt.pointerId !== pending.pointerId) return;
-        var dx0 = (evt.clientX || 0) - (pending.startClientX || 0);
-        var dy0 = (evt.clientY || 0) - (pending.startClientY || 0);
+        if (!isFinite(pending.startClientX) || !isFinite(pending.startClientY)) return;
+        var dx0 = evt.clientX - pending.startClientX;
+        var dy0 = evt.clientY - pending.startClientY;
         if (Math.sqrt(dx0*dx0 + dy0*dy0) < 6) return;
         var b0 = state.battle;
         var u0 = b0 && b0.units.find(function (u) { return u.id === pending.unitId; });
@@ -5081,6 +5169,11 @@ p { margin: 8px 0; }
         state.ui._dragStarted = true;
         state.ui._pendingDrag = null;
         render(); // draw circle/ghost/ruler (renderBoard rebinds listeners)
+        // Le render() remplace le marqueur qui détenait la capture pointeur mobile.
+        var newMark = document.querySelector('.marker-unit[data-unit-id="' + drag.unitId + '"]');
+        if (newMark && newMark.setPointerCapture && evt.pointerId !== undefined) {
+          try { newMark.setPointerCapture(evt.pointerId); } catch (e) {}
+        }
       }
       if (!drag) return;
       if (drag.pointerId !== undefined && evt.pointerId !== undefined && evt.pointerId !== drag.pointerId) return;
@@ -5090,30 +5183,12 @@ p { margin: 8px 0; }
       if (!unit) return;
       var boardEl = document.getElementById('game-board') || board;
       var infoEl = document.getElementById('drag-info') || distLabel;
-      var pos = snapPos(boardPosFromEvent(evt, boardEl));
-      if (b2.phase === 'player' && b2.playerStep === 'move') {
-        var baseM = getMove(unit);
-        var modeNow = drag.mode || 'move';
-        var maxTotal = baseM;
-        if (modeNow === 'advance') {
-          var advRoll = (unit.turn && (unit.turn._advanceRoll || unit.turn.advanceRoll)) || 0;
-          if (!advRoll) maxTotal = 0; else maxTotal = baseM + advRoll;
-        }
-        var remaining = Math.max(0, maxTotal - ((unit.turn && unit.turn.movedInches) || 0));
-        var startP = drag.startPos;
-        var dx = (pos.x - startP.x) / 100 * TW();
-        var dy = (pos.y - startP.y) / 100 * TH();
-        var d = Math.sqrt(dx * dx + dy * dy);
-        if (d > remaining && d > 0) {
-          var ratio = remaining / d;
-          pos = snapPos(inchesToBoard(startP.x / 100 * TW() + dx * ratio, startP.y / 100 * TH() + dy * ratio));
-        }
-      }
-      if (b2.phase === 'deploy') {
-        var mission2 = getMission(b2.missionId);
-        var zone = mission2.deployment.sm;
-        pos.y = E.clamp(pos.y, zone.yMin, zone.yMax);
-      }
+      var rawEventPos = boardPosFromEvent(evt, boardEl);
+      if (!rawEventPos) return;
+      var snappedPos = snapPos(rawEventPos);
+      if (!snappedPos) return;
+      var pos = clampDragPosition(b2, unit, drag, snappedPos);
+      if (!pos) return;
       unit.pos = { x: pos.x, y: pos.y };
       // Ne pas collisionner avec data-unit-id : sélection sur .marker-unit, socles SVG séparés.
       var marker = boardEl.querySelector('.marker-unit[data-unit-id="' + unit.id + '"]');
@@ -5157,16 +5232,7 @@ p { margin: 8px 0; }
       evt.preventDefault();
     }
     function unbindDragListeners() {
-      window.removeEventListener('pointermove', onDragMove);
-      window.removeEventListener('pointerup', onDragUp);
-      window.removeEventListener('pointercancel', onDragCancel);
-      window.removeEventListener('mousemove', onDragMove);
-      window.removeEventListener('mouseup', onDragUp);
-      document.removeEventListener('pointermove', onDragMove);
-      document.removeEventListener('pointerup', onDragUp);
-      document.removeEventListener('pointercancel', onDragCancel);
-      document.removeEventListener('mousemove', onDragMove);
-      document.removeEventListener('mouseup', onDragUp);
+      releaseDragListeners();
     }
     function onDragUp(evt) {
       var pending = state.ui._pendingDrag;
@@ -5194,28 +5260,27 @@ p { margin: 8px 0; }
       unbindDragListeners();
     }
     function onDragCancel() {
-      var pending = state.ui._pendingDrag;
-      var drag = state.ui.drag;
-      unbindDragListeners();
-      state.ui._pendingDrag = null;
-      state.ui._dragStarted = false;
-      if (drag) { cancelDrag(); return; }
-      if (pending) { render(); return; }
+      if (state.ui.drag || state.ui._pendingDrag) {
+        abortDrag();
+        render();
+      }
     }
     function bindDragListeners() {
       unbindDragListeners();
-      window.addEventListener('pointermove', onDragMove);
-      window.addEventListener('pointerup', onDragUp);
-      window.addEventListener('pointercancel', onDragCancel);
-      window.addEventListener('mousemove', onDragMove);
-      window.addEventListener('mouseup', onDragUp);
-      document.addEventListener('pointermove', onDragMove);
-      document.addEventListener('pointerup', onDragUp);
-      document.addEventListener('pointercancel', onDragCancel);
-      document.addEventListener('mousemove', onDragMove);
-      document.addEventListener('mouseup', onDragUp);
+      var listeners = { move: onDragMove, up: onDragUp, cancel: onDragCancel };
+      _activeDragListeners = listeners;
+      window.addEventListener('pointermove', listeners.move);
+      window.addEventListener('pointerup', listeners.up);
+      window.addEventListener('pointercancel', listeners.cancel);
+      window.addEventListener('mousemove', listeners.move);
+      window.addEventListener('mouseup', listeners.up);
+      document.addEventListener('pointermove', listeners.move);
+      document.addEventListener('pointerup', listeners.up);
+      document.addEventListener('pointercancel', listeners.cancel);
+      document.addEventListener('mousemove', listeners.move);
+      document.addEventListener('mouseup', listeners.up);
     }
-    if (state.ui.drag || state.ui._pendingDrag) {
+    if (!state.ui.mapLocked && (state.ui.drag || state.ui._pendingDrag)) {
       bindDragListeners();
     }
 
@@ -5231,6 +5296,7 @@ p { margin: 8px 0; }
   }
 
   function zoomBy(factor) {
+    if (state.ui.mapLocked) return;
     state.ui.zoom = E.clamp((state.ui.zoom || 1) * factor, 0.5, 4);
     saveUi();
     render();
@@ -5262,6 +5328,7 @@ p { margin: 8px 0; }
     var pointers = {};
     var pinchStart = null;
     viewport.addEventListener('pointerdown', function (evt) {
+      if (state.ui.mapLocked) return;
       if (evt.pointerType === 'mouse') return;
       pointers[evt.pointerId] = { x: evt.clientX, y: evt.clientY };
       var ids = Object.keys(pointers);
@@ -5271,7 +5338,7 @@ p { margin: 8px 0; }
       }
     });
     viewport.addEventListener('pointermove', function (evt) {
-      if (!pointers[evt.pointerId]) return;
+      if (state.ui.mapLocked || !pointers[evt.pointerId]) return;
       pointers[evt.pointerId] = { x: evt.clientX, y: evt.clientY };
       var ids = Object.keys(pointers);
       if (ids.length !== 2 || !pinchStart) return;
@@ -5291,7 +5358,7 @@ p { margin: 8px 0; }
     function releasePointer(evt) {
       delete pointers[evt.pointerId];
       if (Object.keys(pointers).length < 2) pinchStart = null;
-      saveUiThrottled();
+      if (!state.ui.mapLocked) saveUiThrottled();
     }
     viewport.addEventListener('pointerup', releasePointer);
     viewport.addEventListener('pointercancel', releasePointer);
@@ -5299,13 +5366,14 @@ p { margin: 8px 0; }
     // pan : glisser le fond de la table (pas sur une unité)
     var pan = null;
     viewport.addEventListener('pointerdown', function (evt) {
+      if (state.ui.mapLocked) return;
       if (evt.pointerType === 'mouse' && evt.button !== 0) return;
       if (evt.target.closest && evt.target.closest('.marker')) return;
       if (Object.keys(pointers).length > 1) return;
       pan = { x: evt.clientX, y: evt.clientY, px: px, py: py, moved: false };
     });
     viewport.addEventListener('pointermove', function (evt) {
-      if (!pan) return;
+      if (state.ui.mapLocked || !pan) return;
       var dx = evt.clientX - pan.x, dy = evt.clientY - pan.y;
       if (!pan.moved && Math.hypot(dx, dy) < 6) return;
       pan.moved = true;

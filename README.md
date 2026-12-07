@@ -31,6 +31,7 @@ conserve la progression de campagne.
   (déduits des mots-clés Wahapedia, aucun id de datasheet codé en dur), contournement des obstacles,
   un seul niveau « Normal ». Détachements Tyranides restaurés.
 - **Zoom / déplacement de la table** : pince à deux doigts, boutons, déplacement au fond, 44 px cibles ; molette retirée.
+- **Verrouiller la carte** : fige pan, zoom et déplacement des unités contre les gestes accidentels ; permet de défiler la page ; non mémorisé. Le drop est au dernier emplacement prévisualisé.
 - Builder : détachements multiples (SM + Tyranides + Imperial Knights), améliorations, stratagèmes,
   options d'armes, **budget de points réglable** (500/1000/1500/2000 + variantes), initiative.
 - Journal d'actions, sauvegarde/reprise locale (`ffh-mind.battle.v5`, campagne `ffh-mind.campaign.v1`).
@@ -59,7 +60,7 @@ node tools\build.mjs            # rebuild index.html, sw.js, manifest, icônes (
 node tools\refresh.mjs --selftest
 node tools\refresh.mjs           # régénère data/rules.json + rebind overrides (réseau)
 node tools\verify.mjs           # N checks (données, structure, CSP, offline, déterminisme)
-tools\run-dom-tests.cmd         # 6 tests jsdom (jsdom dans %TEMP%\opencode\node_modules)
+tools\run-dom-tests.cmd         # 10 tests jsdom (jsdom dans %TEMP%\opencode\node_modules)
 ```
 
 ## Fichiers générés

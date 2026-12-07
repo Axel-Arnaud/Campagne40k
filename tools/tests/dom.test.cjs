@@ -30,6 +30,31 @@ function clickByText(doc, txt) {
   return btn;
 }
 
+function firePointer(win, target, type, x, y, pointerId = 1) {
+  const evt = new win.MouseEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    button: 0,
+    clientX: x,
+    clientY: y
+  });
+  Object.defineProperty(evt, 'pointerId', { value: pointerId });
+  Object.defineProperty(evt, 'pointerType', { value: 'touch' });
+  target.dispatchEvent(evt);
+  return evt;
+}
+
+async function newDeployDom(html) {
+  const dom = new JSDOM(html, { runScripts: 'dangerously', resources: 'usable', url: 'http://localhost/' });
+  await new Promise((r) => setTimeout(r, 80));
+  const doc = dom.window.document;
+  clickByText(doc, 'Nouvelle bataille');
+  await new Promise((r) => setTimeout(r, 30));
+  clickByText(doc, 'Lancer la bataille');
+  await new Promise((r) => setTimeout(r, 30));
+  return dom;
+}
+
 async function main() {
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
 
@@ -149,6 +174,84 @@ async function main() {
     assert(!doc.querySelector('[id^="enh-TYR-"]'), 'no enh-TYR selects');
     assert(doc.querySelector('.enhancement-summary'), 'per-unit enhancement summary');
     dom.window.close();
+  });
+
+  await test('map lock freezes map controls without persistence', async () => {
+    const dom = await newDeployDom(html);
+    const doc = dom.window.document;
+    assert(Array.from(doc.querySelectorAll('.marker-unit.draggable')).length > 0, 'draggable units before lock');
+    clickByText(doc, 'Verrouiller la carte');
+    const viewport = doc.querySelector('#board-viewport');
+    assert(viewport, 'board viewport');
+    assert(viewport.classList.contains('map-locked'), 'locked class');
+    assert(Array.from(doc.querySelectorAll('.marker-unit.draggable')).length === 0, 'no draggable units while locked');
+    const lockBtn = Array.from(doc.querySelectorAll('button')).find((b) => b.textContent.includes('Déverrouiller la carte'));
+    assert(lockBtn, 'unlock button');
+    assert(lockBtn.getAttribute('aria-pressed') === 'true', 'aria-pressed true');
+    const zoomIn = Array.from(doc.querySelectorAll('button')).find((b) => b.title === 'Zoomer');
+    const zoomOut = Array.from(doc.querySelectorAll('button')).find((b) => b.title === 'Dézoomer');
+    const recenter = Array.from(doc.querySelectorAll('button')).find((b) => b.textContent.includes('Recentrer'));
+    assert(zoomIn && zoomIn.disabled, 'zoom in disabled');
+    assert(zoomOut && zoomOut.disabled, 'zoom out disabled');
+    assert(recenter && recenter.disabled, 'recenter disabled');
+    const uiRaw = dom.window.localStorage.getItem('ffh-mind.ui.v1') || '{}';
+    assert(!Object.prototype.hasOwnProperty.call(JSON.parse(uiRaw), 'mapLocked'), 'mapLocked not persisted');
+    clickByText(doc, 'Déverrouiller la carte');
+    assert(!doc.querySelector('#board-viewport').classList.contains('map-locked'), 'unlocked class removed');
+    assert(Array.from(doc.querySelectorAll('.marker-unit.draggable')).length > 0, 'draggable units restored');
+    dom.window.close();
+  });
+
+  await test('mobile drag drop keeps last preview, not pointerup coordinates', async () => {
+    const dom = await newDeployDom(html);
+    const win = dom.window;
+    const doc = win.document;
+    const originalGetRect = win.HTMLElement.prototype.getBoundingClientRect;
+    win.HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.id === 'game-board') {
+        return { x: 0, y: 0, left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100, toJSON() { return {}; } };
+      }
+      return originalGetRect.call(this);
+    };
+
+    function findMarker(unitId) {
+      return Array.from(doc.querySelectorAll('.marker-unit')).find((m) => m.dataset.unitId === unitId) || null;
+    }
+    function renderedLog() {
+      return Array.from(doc.querySelectorAll('.log-text')).map((x) => x.textContent || '').join('\n');
+    }
+
+    try {
+      const first = doc.querySelector('.marker-unit.draggable');
+      assert(first, 'draggable unit');
+      const unitId = first.dataset.unitId;
+      const mark = findMarker(unitId);
+      const currentX = parseFloat(mark.style.left) || 50;
+      const currentY = parseFloat(mark.style.top) || 90;
+
+      firePointer(win, mark, 'pointerdown', Math.max(0, currentX - 30), currentY, 1);
+      // Le rendu au seuil recrée le marqueur ; on relance le move sur la nouvelle cible.
+      firePointer(win, win, 'pointermove', currentX, currentY, 1);
+      const previewMark = findMarker(unitId);
+      assert(previewMark, 'marker after preview render');
+      const previewX = parseFloat(previewMark.style.left);
+      const previewY = parseFloat(previewMark.style.top);
+      assert(Number.isFinite(previewX) && Number.isFinite(previewY), 'numeric preview');
+      assert(!renderedLog().includes('Déploiement refusé'), 'no refusal before drop');
+
+      // Release loin du dernier pointeur réellement prévisualisé : le drop ne doit pas s'y appliquer.
+      firePointer(win, win, 'pointerup', 99, 99, 1);
+      const droppedMark = findMarker(unitId);
+      assert(droppedMark, 'marker after drop');
+      const dropX = parseFloat(droppedMark.style.left);
+      const dropY = parseFloat(droppedMark.style.top);
+      assert(Math.abs(dropX - previewX) < 0.001, `drop X ${dropX} != preview X ${previewX}`);
+      assert(Math.abs(dropY - previewY) < 0.001, `drop Y ${dropY} != preview Y ${previewY}`);
+      assert(!renderedLog().includes('Déploiement refusé'), 'no refusal for previewed drop; log=' + renderedLog().slice(-1200));
+    } finally {
+      win.HTMLElement.prototype.getBoundingClientRect = originalGetRect;
+      win.close();
+    }
   });
 
   await test('unit picker: Epic Hero first, Character second, rest stable', async () => {

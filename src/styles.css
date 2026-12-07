@@ -470,3 +470,12 @@ p { margin: 8px 0; }
 .unit-list-section[open] > .unit-list-title { margin-bottom: 0.5rem; }
 .unit-entry summary { list-style-position: inside; }
 .unit-entry summary::-webkit-details-marker { display: inline-block; }
+
+/* Carte verrouillee : les gestes sont inertes, la page reste defilable. */
+.board-viewport.map-locked,
+.board-viewport.map-locked .board,
+.board-viewport.map-locked .marker { touch-action: pan-y; }
+.board-viewport.map-locked .marker-unit { cursor: default; }
+
+/* Le plateau occupe tout le viewport proportionnel ; mobile ne coupe pas la table. */
+.board-viewport .board { height: 100%; min-height: 0; }

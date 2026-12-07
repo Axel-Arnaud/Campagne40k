@@ -65,7 +65,10 @@ async function main() {
   const overrides = JSON.parse(await readText('data/overrides.json'));
   const html = await readText('index.html');
   const sw = await readText('sw.js');
-  const manifest = JSON.parse(await readText('manifest.webmanifest'));
+  const manifestRaw = await readText('manifest.webmanifest');
+  const manifest = JSON.parse(manifestRaw);
+  const checkedInIcon192 = await read('icons/icon-192.png');
+  const checkedInIcon512 = await read('icons/icon-512.png');
   const template = await readText('src/template.html');
   const styles = await readText('src/styles.css');
   const engine = await readText('src/engine.js');
@@ -156,6 +159,10 @@ ${app}`;
   ok('player steps present', app.includes("playerStep") && app.includes("'move'") && app.includes("'shoot'") && app.includes("'charge'") && app.includes("'fight'"));
   ok('moral/battleshock present', app.includes('battleshocked') && app.includes('moral'));
   ok('click/drag move present', app.includes('boardPosFromEvent') && (app.includes('finalizeMove') || app.includes('doMoveUnit')));
+  ok('WYSIWYG drag drop uses previewed position', app.includes('var pos = { x: unit.pos.x, y: unit.pos.y };'));
+  ok('map movement lock present', app.includes('mapLocked') && app.includes('Verrouiller la carte') && app.includes('Déverrouiller la carte') && app.includes('toggleMapLocked'));
+  ok('map lock disables drag zoom and pan', app.includes('if (state.ui.mapLocked || state.ui.drag) return;') && app.includes('function zoomBy(factor) {\n    if (state.ui.mapLocked) return;') && app.includes('if (state.ui.mapLocked || !pan) return;'));
+  ok('map lock allows page scrolling', styles.includes('.board-viewport.map-locked') && styles.includes('touch-action: pan-y'));
   ok('charge roll present', (app.includes('startPlayerCharge') || app.includes('doPlayerCharge')) && app.includes('2D6'));
   ok('fight present', (app.includes('startPlayerAttack') || app.includes('doPlayerFight')) && app.includes('fight'));
 
@@ -171,15 +178,29 @@ ${app}`;
   ok('sw registers clients.claim', sw.includes('self.clients.claim()'));
   ok('app registers service worker', app.includes("serviceWorker.register('./sw.js')"));
 
-  // build determinism
+  // build determinism + checked-in generated outputs
   const built1 = execFileSync(process.execPath, [path.join(ROOT, 'tools/build.mjs')], { cwd: ROOT, encoding: 'utf8' });
   const html1 = await readText('index.html');
   const sw1 = await readText('sw.js');
+  const manifest1 = await readText('manifest.webmanifest');
+  const icon1921 = await read('icons/icon-192.png');
+  const icon5121 = await read('icons/icon-512.png');
   execFileSync(process.execPath, [path.join(ROOT, 'tools/build.mjs')], { cwd: ROOT, encoding: 'utf8' });
   const html2 = await readText('index.html');
   const sw2 = await readText('sw.js');
+  const manifest2 = await readText('manifest.webmanifest');
+  const icon1922 = await read('icons/icon-192.png');
+  const icon5122 = await read('icons/icon-512.png');
+  ok('checked-in index.html fresh before rebuild', html === html1);
+  ok('checked-in sw.js fresh before rebuild', sw === sw1);
+  ok('checked-in manifest.webmanifest fresh before rebuild', manifestRaw === manifest1);
+  ok('checked-in icon-192.png fresh before rebuild', checkedInIcon192.equals(icon1921));
+  ok('checked-in icon-512.png fresh before rebuild', checkedInIcon512.equals(icon5121));
   ok('build deterministic (index.html)', html1 === html2);
   ok('build deterministic (sw.js)', sw1 === sw2);
+  ok('build deterministic (manifest.webmanifest)', manifest1 === manifest2);
+  ok('build deterministic (icon-192.png)', icon1921.equals(icon1922));
+  ok('build deterministic (icon-512.png)', icon5121.equals(icon5122));
   ok('build output mentions OK', built1.includes('build OK'));
 
   if (failures.length) {
