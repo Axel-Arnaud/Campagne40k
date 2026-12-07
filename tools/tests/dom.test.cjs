@@ -202,6 +202,51 @@ async function main() {
     dom.window.close();
   });
 
+  await test('fullscreen map toggles layout without persistence', async () => {
+    const dom = await newDeployDom(html);
+    const doc = dom.window.document;
+    const app = doc.querySelector('#app');
+    assert(app, 'app root');
+    assert(!app.classList.contains('map-fullscreen-active'), 'not fullscreen initially');
+    const fullscreenBtn = clickByText(doc, 'Plein écran');
+    assert(app.classList.contains('map-fullscreen-active'), 'fullscreen class added');
+    assert(doc.querySelector('.map-card'), 'map card present');
+    assert(doc.querySelector('.board-stage > #board-viewport'), 'fullscreen board stage');
+    const activeBtn = doc.querySelector('.map-fullscreen-btn');
+    assert(activeBtn, 'fullscreen button');
+    assert(activeBtn.textContent.includes('Quitter le plein écran'), 'exit label shown');
+    assert(activeBtn.getAttribute('aria-pressed') === 'true', 'aria-pressed true');
+    assert(fullscreenBtn !== activeBtn, 'button re-rendered after toggle');
+    const uiRaw = dom.window.localStorage.getItem('ffh-mind.ui.v1') || '{}';
+    assert(!Object.prototype.hasOwnProperty.call(JSON.parse(uiRaw), 'mapFullscreen'), 'mapFullscreen not persisted');
+    clickByText(doc, 'Quitter le plein écran');
+    assert(!app.classList.contains('map-fullscreen-active'), 'fullscreen class removed');
+    assert(!doc.querySelector('.board-stage'), 'fullscreen stage removed');
+    assert(doc.querySelector('.map-fullscreen-btn').getAttribute('aria-pressed') === 'false', 'aria-pressed false');
+    dom.window.close();
+  });
+
+  await test('native fullscreenchange synchronizes map controls', async () => {
+    const dom = await newDeployDom(html);
+    const doc = dom.window.document;
+    const win = dom.window;
+    const app = doc.querySelector('#app');
+    let fullscreenNode = null;
+    Object.defineProperty(doc, 'fullscreenElement', { configurable: true, get() { return fullscreenNode; } });
+    fullscreenNode = app;
+    doc.dispatchEvent(new win.Event('fullscreenchange'));
+    assert(app.classList.contains('map-fullscreen-active'), 'native fullscreen class added');
+    assert(doc.querySelector('.board-stage > #board-viewport'), 'native fullscreen board stage');
+    assert(doc.querySelector('.map-fullscreen-btn').getAttribute('aria-pressed') === 'true', 'native fullscreen pressed');
+    assert(doc.querySelector('.map-fullscreen-btn').textContent.includes('Quitter le plein écran'), 'native fullscreen label');
+    fullscreenNode = null;
+    doc.dispatchEvent(new win.Event('fullscreenchange'));
+    assert(!app.classList.contains('map-fullscreen-active'), 'native fullscreen class removed');
+    assert(!doc.querySelector('.board-stage'), 'native fullscreen stage removed');
+    assert(doc.querySelector('.map-fullscreen-btn').getAttribute('aria-pressed') === 'false', 'native fullscreen unpressed');
+    dom.window.close();
+  });
+
   await test('mobile drag drop keeps last preview, not pointerup coordinates', async () => {
     const dom = await newDeployDom(html);
     const win = dom.window;

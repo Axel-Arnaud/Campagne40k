@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b0f14">
 <meta name="color-scheme" content="dark">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; img-src 'self' data:; style-src 'sha256-qCGTZJKpqst0x5Qr4shykfyvw5rGwNiamS57sVs5DLA='; script-src 'self' 'sha256-8knpAjn5w1e6UQpuKmi9hczQHc4h3G5BWBheUcHI2gU=' 'sha256-4WOrqyq1Y6MZGKNtjNVlcfIWb1CBoI2rv1B+iAL8+Ks='; worker-src 'self'; manifest-src 'self'; connect-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; img-src 'self' data:; style-src 'sha256-MIp1Iw2S2j5hOTuPZY5z1RtIIwXD2HEyu46Mab6qKLo='; script-src 'self' 'sha256-8knpAjn5w1e6UQpuKmi9hczQHc4h3G5BWBheUcHI2gU=' 'sha256-uwsYUn4QGR+VyEcdx5hEMFgxP+oErGN81AIvsIKK4SE='; worker-src 'self'; manifest-src 'self'; connect-src 'self'">
 <title>FLAME BEARERS — HIVE MIND</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="apple-touch-icon" href="./icons/icon-192.png">
@@ -490,7 +490,71 @@ p { margin: 8px 0; }
 .board-viewport.map-locked .marker-unit { cursor: default; }
 
 /* Le plateau occupe tout le viewport proportionnel ; mobile ne coupe pas la table. */
-.board-viewport .board { height: 100%; min-height: 0; }</style>
+.board-viewport .board { height: 100%; min-height: 0; }
+/* Fullscreen map: keep table proportions and map controls, hide unrelated panels. */
+#app.map-fullscreen-active {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: #0b0f14;
+}
+#app.map-fullscreen-active > header,
+#app.map-fullscreen-active > footer,
+#app.map-fullscreen-active > main > *:not(.map-card) { display: none !important; }
+#app.map-fullscreen-active > main {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+#app.map-fullscreen-active .map-card {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 8px;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+#app.map-fullscreen-active .map-card > h2,
+#app.map-fullscreen-active .map-card > p { display: none !important; }
+#app.map-fullscreen-active .zoom-row { flex: none; margin: 0; }
+#app.map-fullscreen-active .board-stage {
+  flex: 1 1 0;
+  width: 100%;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  container-type: size;
+}
+#app.map-fullscreen-active .board-stage > .board-viewport {
+  flex: none;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 0;
+}
+@supports (width: 1cqw) {
+  #app.map-fullscreen-active .board-stage > .board-viewport {
+    width: min(100cqw, calc(100cqh * var(--map-aspect, 1.4666667)));
+    height: min(100cqh, calc(100cqw / var(--map-aspect, 1.4666667)));
+  }
+}
+</style>
 </head>
 <body>
 <div id="app"></div>
@@ -1996,6 +2060,7 @@ p { margin: 8px 0; }
       panX: 0,
       panY: 0,
       mapLocked: false,
+      mapFullscreen: false,
       selectedMissionId: null,
       tableSize: '44x30',
       terrainSeed: '',
@@ -2855,6 +2920,75 @@ p { margin: 8px 0; }
     if (locked) abortDrag();
     state.ui.mapLocked = locked;
     render();
+  }
+
+  function fullscreenElement() {
+    return document.fullscreenElement || document.webkitFullscreenElement || null;
+  }
+
+  function isMapFullscreen() {
+    var app = document.getElementById('app');
+    return !!state.ui.mapFullscreen || (!!app && fullscreenElement() === app);
+  }
+
+  function requestAppFullscreen(app) {
+    if (app.requestFullscreen) return app.requestFullscreen.call(app);
+    if (app.webkitRequestFullscreen) return app.webkitRequestFullscreen.call(app);
+    return null;
+  }
+
+  function exitAppFullscreen() {
+    try {
+      if (document.exitFullscreen) return document.exitFullscreen.call(document);
+      if (document.webkitExitFullscreen) return document.webkitExitFullscreen.call(document);
+    } catch (e) {}
+    return null;
+  }
+
+  function canRequestAppFullscreen(app) { return !!(app.requestFullscreen || app.webkitRequestFullscreen); }
+
+  function useCssMapFullscreen() {
+    state.ui.mapFullscreen = true;
+    render();
+  }
+
+  function syncMapFullscreen() {
+    var app = document.getElementById('app');
+    state.ui.mapFullscreen = !!app && fullscreenElement() === app;
+    render();
+  }
+
+  function toggleMapFullscreen() {
+    var app = document.getElementById('app');
+    if (!app) return;
+
+    if (fullscreenElement() === app) {
+      var leaving = exitAppFullscreen();
+      if (leaving && typeof leaving.catch === 'function') leaving.catch(function () { syncMapFullscreen(); });
+      return;
+    }
+
+    if (state.ui.mapFullscreen) {
+      state.ui.mapFullscreen = false;
+      render();
+      return;
+    }
+
+    if (!canRequestAppFullscreen(app)) { useCssMapFullscreen(); return; }
+
+    var entering = null;
+    try {
+      entering = requestAppFullscreen(app);
+    } catch (e) {
+      useCssMapFullscreen();
+      return;
+    }
+
+    if (entering && typeof entering.catch === 'function') {
+      entering.catch(function () {
+        if (fullscreenElement() !== app) useCssMapFullscreen();
+      });
+    }
   }
 
   function finalizeMove(battle, unit, startPos, destPos, mode) {
@@ -3944,10 +4078,19 @@ p { margin: 8px 0; }
 
   function render() {
     var root = document.getElementById('app');
+    var b = state.battle;
+    var renderingMap = state.screen === 'battle' && !!b && b.phase !== 'end';
+    if (!renderingMap && (state.ui.mapFullscreen || fullscreenElement() === root)) {
+      state.ui.mapFullscreen = false;
+      if (fullscreenElement() === root) {
+        var leavingFullscreen = exitAppFullscreen();
+        if (leavingFullscreen && typeof leavingFullscreen.catch === 'function') leavingFullscreen.catch(function () { syncMapFullscreen(); });
+      }
+    }
     clear(root);
+    root.classList.toggle('map-fullscreen-active', renderingMap && isMapFullscreen());
     root.appendChild(renderHeader());
     var main = el('main', { className: 'main' });
-    var b = state.battle;
     if (state.screen === 'home') renderHome(main);
     else if (state.screen === 'setup') renderSetup(main);
     else if (state.screen === 'plan') renderPlan(main);
@@ -4860,7 +5003,7 @@ p { margin: 8px 0; }
   function stepLabel(s) { return ({ move:'Mouvement', shoot:'Tir', charge:'Charge', fight:'Combat', moral:'Moral', done:'Terminé' })[s] || s; }
 
   function renderBoard(b) {
-    var card = el('div', { className: 'card' });
+    var card = el('div', { className: 'card map-card' });
     card.appendChild(el('h2', { text: 'Table (' + TW() + '" x ' + TH() + '")' }));
     var hint = 'Grille 1" (majeure 6"). ';
     if (b.phase === 'deploy') hint += 'Glissez vos unités SM dans la zone sud.';
@@ -4890,14 +5033,24 @@ p { margin: 8px 0; }
     });
     lockMapBtn.setAttribute('aria-pressed', state.ui.mapLocked ? 'true' : 'false');
     zoomRow.appendChild(lockMapBtn);
+    var fullscreenMapBtn = btn(isMapFullscreen() ? 'Quitter le plein écran' : 'Plein écran', {
+      className: 'small-btn map-fullscreen-btn',
+      title: isMapFullscreen() ? 'Quitter le plein écran' : 'Afficher la carte en plein écran',
+      ariaLabel: isMapFullscreen() ? 'Quitter le plein écran' : 'Mettre la carte en plein écran',
+      onClick: function () { toggleMapFullscreen(); }
+    });
+    fullscreenMapBtn.setAttribute('aria-pressed', isMapFullscreen() ? 'true' : 'false');
+    zoomRow.appendChild(fullscreenMapBtn);
     zoomRow.appendChild(btn('Plan de table', { className: 'small-btn ghost', onClick: function () { state.screen = 'plan'; render(); } }));
     card.appendChild(zoomRow);
 
     var viewport = el('div', { className: 'board-viewport' + (state.ui.mapLocked ? ' map-locked' : ''), id: 'board-viewport' });
     var board = el('div', { className: 'board', id: 'game-board' });
     var tw = TW(), th = TH();
-    viewport.style.aspectRatio = (tw / th).toString();
-    board.style.aspectRatio = (tw / th).toString();
+    var mapAspect = tw / th;
+    viewport.style.aspectRatio = mapAspect.toString();
+    viewport.style.setProperty('--map-aspect', mapAspect.toString());
+    board.style.aspectRatio = mapAspect.toString();
 
     // grid SVG
     var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -5290,7 +5443,13 @@ p { margin: 8px 0; }
     }
 
     viewport.appendChild(board);
-    card.appendChild(viewport);
+    if (isMapFullscreen()) {
+      var boardStage = el('div', { className: 'board-stage' });
+      boardStage.appendChild(viewport);
+      card.appendChild(boardStage);
+    } else {
+      card.appendChild(viewport);
+    }
     bindBoardZoom(viewport, board);
     return card;
   }
@@ -5317,7 +5476,8 @@ p { margin: 8px 0; }
       board.style.transformOrigin = '0 0';
       board.style.transform = 'translate(' + px + 'px,' + py + 'px) scale(' + z + ')';
       state.ui.zoom = z; state.ui.panX = px; state.ui.panY = py;
-      var zl = viewport.parentNode && viewport.parentNode.querySelector('.zoom-row .muted');
+      var mapCard = viewport.closest ? viewport.closest('.map-card') : viewport.parentNode;
+      var zl = mapCard && mapCard.querySelector('.zoom-row .muted');
       if (zl) zl.textContent = '×' + z.toFixed(2);
     }
     apply();
@@ -5743,6 +5903,8 @@ p { margin: 8px 0; }
       if (!Array.isArray(state.battle.terrain)) state.battle.terrain = [];
       if (!state.battle.table || !Number(state.battle.table.w)) state.battle.table = { w: E.TABLE_W, h: E.TABLE_H };
     }
+    document.addEventListener('fullscreenchange', syncMapFullscreen);
+    document.addEventListener('webkitfullscreenchange', syncMapFullscreen);
     registerSW();
     render();
   }

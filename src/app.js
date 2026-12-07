@@ -33,6 +33,7 @@
       panX: 0,
       panY: 0,
       mapLocked: false,
+      mapFullscreen: false,
       selectedMissionId: null,
       tableSize: '44x30',
       terrainSeed: '',
@@ -892,6 +893,75 @@
     if (locked) abortDrag();
     state.ui.mapLocked = locked;
     render();
+  }
+
+  function fullscreenElement() {
+    return document.fullscreenElement || document.webkitFullscreenElement || null;
+  }
+
+  function isMapFullscreen() {
+    var app = document.getElementById('app');
+    return !!state.ui.mapFullscreen || (!!app && fullscreenElement() === app);
+  }
+
+  function requestAppFullscreen(app) {
+    if (app.requestFullscreen) return app.requestFullscreen.call(app);
+    if (app.webkitRequestFullscreen) return app.webkitRequestFullscreen.call(app);
+    return null;
+  }
+
+  function exitAppFullscreen() {
+    try {
+      if (document.exitFullscreen) return document.exitFullscreen.call(document);
+      if (document.webkitExitFullscreen) return document.webkitExitFullscreen.call(document);
+    } catch (e) {}
+    return null;
+  }
+
+  function canRequestAppFullscreen(app) { return !!(app.requestFullscreen || app.webkitRequestFullscreen); }
+
+  function useCssMapFullscreen() {
+    state.ui.mapFullscreen = true;
+    render();
+  }
+
+  function syncMapFullscreen() {
+    var app = document.getElementById('app');
+    state.ui.mapFullscreen = !!app && fullscreenElement() === app;
+    render();
+  }
+
+  function toggleMapFullscreen() {
+    var app = document.getElementById('app');
+    if (!app) return;
+
+    if (fullscreenElement() === app) {
+      var leaving = exitAppFullscreen();
+      if (leaving && typeof leaving.catch === 'function') leaving.catch(function () { syncMapFullscreen(); });
+      return;
+    }
+
+    if (state.ui.mapFullscreen) {
+      state.ui.mapFullscreen = false;
+      render();
+      return;
+    }
+
+    if (!canRequestAppFullscreen(app)) { useCssMapFullscreen(); return; }
+
+    var entering = null;
+    try {
+      entering = requestAppFullscreen(app);
+    } catch (e) {
+      useCssMapFullscreen();
+      return;
+    }
+
+    if (entering && typeof entering.catch === 'function') {
+      entering.catch(function () {
+        if (fullscreenElement() !== app) useCssMapFullscreen();
+      });
+    }
   }
 
   function finalizeMove(battle, unit, startPos, destPos, mode) {
@@ -1981,10 +2051,19 @@
 
   function render() {
     var root = document.getElementById('app');
+    var b = state.battle;
+    var renderingMap = state.screen === 'battle' && !!b && b.phase !== 'end';
+    if (!renderingMap && (state.ui.mapFullscreen || fullscreenElement() === root)) {
+      state.ui.mapFullscreen = false;
+      if (fullscreenElement() === root) {
+        var leavingFullscreen = exitAppFullscreen();
+        if (leavingFullscreen && typeof leavingFullscreen.catch === 'function') leavingFullscreen.catch(function () { syncMapFullscreen(); });
+      }
+    }
     clear(root);
+    root.classList.toggle('map-fullscreen-active', renderingMap && isMapFullscreen());
     root.appendChild(renderHeader());
     var main = el('main', { className: 'main' });
-    var b = state.battle;
     if (state.screen === 'home') renderHome(main);
     else if (state.screen === 'setup') renderSetup(main);
     else if (state.screen === 'plan') renderPlan(main);
@@ -2897,7 +2976,7 @@
   function stepLabel(s) { return ({ move:'Mouvement', shoot:'Tir', charge:'Charge', fight:'Combat', moral:'Moral', done:'Terminé' })[s] || s; }
 
   function renderBoard(b) {
-    var card = el('div', { className: 'card' });
+    var card = el('div', { className: 'card map-card' });
     card.appendChild(el('h2', { text: 'Table (' + TW() + '" x ' + TH() + '")' }));
     var hint = 'Grille 1" (majeure 6"). ';
     if (b.phase === 'deploy') hint += 'Glissez vos unités SM dans la zone sud.';
@@ -2927,14 +3006,24 @@
     });
     lockMapBtn.setAttribute('aria-pressed', state.ui.mapLocked ? 'true' : 'false');
     zoomRow.appendChild(lockMapBtn);
+    var fullscreenMapBtn = btn(isMapFullscreen() ? 'Quitter le plein écran' : 'Plein écran', {
+      className: 'small-btn map-fullscreen-btn',
+      title: isMapFullscreen() ? 'Quitter le plein écran' : 'Afficher la carte en plein écran',
+      ariaLabel: isMapFullscreen() ? 'Quitter le plein écran' : 'Mettre la carte en plein écran',
+      onClick: function () { toggleMapFullscreen(); }
+    });
+    fullscreenMapBtn.setAttribute('aria-pressed', isMapFullscreen() ? 'true' : 'false');
+    zoomRow.appendChild(fullscreenMapBtn);
     zoomRow.appendChild(btn('Plan de table', { className: 'small-btn ghost', onClick: function () { state.screen = 'plan'; render(); } }));
     card.appendChild(zoomRow);
 
     var viewport = el('div', { className: 'board-viewport' + (state.ui.mapLocked ? ' map-locked' : ''), id: 'board-viewport' });
     var board = el('div', { className: 'board', id: 'game-board' });
     var tw = TW(), th = TH();
-    viewport.style.aspectRatio = (tw / th).toString();
-    board.style.aspectRatio = (tw / th).toString();
+    var mapAspect = tw / th;
+    viewport.style.aspectRatio = mapAspect.toString();
+    viewport.style.setProperty('--map-aspect', mapAspect.toString());
+    board.style.aspectRatio = mapAspect.toString();
 
     // grid SVG
     var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -3327,7 +3416,13 @@
     }
 
     viewport.appendChild(board);
-    card.appendChild(viewport);
+    if (isMapFullscreen()) {
+      var boardStage = el('div', { className: 'board-stage' });
+      boardStage.appendChild(viewport);
+      card.appendChild(boardStage);
+    } else {
+      card.appendChild(viewport);
+    }
     bindBoardZoom(viewport, board);
     return card;
   }
@@ -3354,7 +3449,8 @@
       board.style.transformOrigin = '0 0';
       board.style.transform = 'translate(' + px + 'px,' + py + 'px) scale(' + z + ')';
       state.ui.zoom = z; state.ui.panX = px; state.ui.panY = py;
-      var zl = viewport.parentNode && viewport.parentNode.querySelector('.zoom-row .muted');
+      var mapCard = viewport.closest ? viewport.closest('.map-card') : viewport.parentNode;
+      var zl = mapCard && mapCard.querySelector('.zoom-row .muted');
       if (zl) zl.textContent = '×' + z.toFixed(2);
     }
     apply();
@@ -3780,6 +3876,8 @@
       if (!Array.isArray(state.battle.terrain)) state.battle.terrain = [];
       if (!state.battle.table || !Number(state.battle.table.w)) state.battle.table = { w: E.TABLE_W, h: E.TABLE_H };
     }
+    document.addEventListener('fullscreenchange', syncMapFullscreen);
+    document.addEventListener('webkitfullscreenchange', syncMapFullscreen);
     registerSW();
     render();
   }
