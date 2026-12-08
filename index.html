@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b0f14">
 <meta name="color-scheme" content="dark">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; img-src 'self' data:; style-src 'sha256-e44K8vf7xjpFGC1lhKm72svLBabZoSQpNjpruW2Xxmc='; script-src 'self' 'sha256-8knpAjn5w1e6UQpuKmi9hczQHc4h3G5BWBheUcHI2gU=' 'sha256-mLxWnoBFaws/l6H77BEdbdElQkbnpfOPtaLR1UCY7RQ='; worker-src 'self'; manifest-src 'self'; connect-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; img-src 'self' data:; style-src 'sha256-e44K8vf7xjpFGC1lhKm72svLBabZoSQpNjpruW2Xxmc='; script-src 'self' 'sha256-8knpAjn5w1e6UQpuKmi9hczQHc4h3G5BWBheUcHI2gU=' 'sha256-epsbUqwNzUV0JaynXCSkLx080wGKnCFjPdA3ya4DVvw='; worker-src 'self'; manifest-src 'self'; connect-src 'self'">
 <title>FLAME BEARERS — HIVE MIND</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="apple-touch-icon" href="./icons/icon-192.png">
@@ -3635,6 +3635,7 @@ p { margin: 8px 0; }
       b.round += 1; spawnReserves(b);
       b.cp.SM = (b.cp.SM || 0) + 1; b.cp.TYR = (b.cp.TYR || 0) + 1;
       beginSideTurn(b, 'SM'); beginSideTurn(b, 'TYR');
+      b.tyrMoveTrails = [];
       b.phase = 'player'; b.playerStep = 'move';
       logEvent(b, 'Round ' + b.round + ' — Flame Bearers commencent.');
       save(); render();
@@ -5739,7 +5740,7 @@ p { margin: 8px 0; }
     } else if (b.phase === 'tyranid') {
       var already = b.tyrPhaseResolvedRound === b.round;
       row.appendChild(btn(already ? 'Phase Tyranide simulée' : 'Simuler la phase Tyranide', { className: 'primary', disabled: already || !!b.pending, onClick: runTyranidPhase }));
-      row.appendChild(btn('Passer à la phase Joueur', { className: '', disabled: !already || !!b.pending, onClick: enterPlayerPhase }));
+      row.appendChild(btn('Passer à la phase Joueur', { className: '', disabled: !already || !!b.pending, onClick: endTyranidTurn }));
     } else if (b.phase === 'player') {
       row.appendChild(btn(nextStepLabel(b.playerStep), { className: 'primary', disabled: !!b.pending, onClick: nextPlayerStep }));
       if (b.playerStep === 'move') row.appendChild(btn("Annuler mouvement (unité sélectionnée)", { className: 'ghost', disabled: !!b.pending, onClick: function () { var uid = state.ui.moveUnitId || state.ui.selectedUnitId; if (uid) undoLastMoveForUnit(uid); } }));

@@ -104,6 +104,81 @@ async function main() {
     dom.window.close();
   });
 
+  await test('round advances after second side when player starts; turn state is reset', async () => {
+    const dom = new JSDOM(html, { runScripts: 'dangerously', resources: 'usable', url: 'http://localhost/' });
+    await new Promise((r) => setTimeout(r, 80));
+    const doc = dom.window.document;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const readBattle = () => JSON.parse(dom.window.localStorage.getItem('ffh-mind.battle.v5') || '{}');
+    const findButton = (txt) => Array.from(doc.querySelectorAll('button')).find((b) => b.textContent.includes(txt));
+    const clickStep = async (txt) => { clickByText(doc, txt); await sleep(30); };
+    const submitPendingDice = async () => {
+      const p = readBattle().pending;
+      const count = Math.max(1, Number(p && p.count) || 1);
+      const input = doc.querySelector('.pending-card input');
+      assert(input, 'pending dice input');
+      input.value = Array.from({ length: count }, () => '3').join(' ');
+      input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      clickByText(doc, 'Valider les dés');
+      await sleep(30);
+    };
+
+    clickByText(doc, 'Nouvelle bataille');
+    await sleep(30);
+    const sel = doc.querySelector('#first-turn-sel');
+    if (sel) { sel.value = 'SM'; sel.dispatchEvent(new dom.window.Event('change', { bubbles: true })); }
+    clickByText(doc, 'Lancer la bataille');
+    await sleep(30);
+    clickByText(doc, 'Valider le déploiement');
+    await sleep(30);
+
+    const start = readBattle();
+    assert(start.round === 1, 'round starts at 1');
+    assert(start.phase === 'player', 'player (SM) starts');
+    assert((start.firstTurn || 'SM') === 'SM', 'SM has initiative');
+    assert(start.playerStep === 'move', 'starts in movement');
+
+    await clickStep('Passer au Tir');
+    await clickStep('Passer aux Charges');
+    await clickStep('Passer au Combat');
+    await clickStep('Passer au Moral / Fin du tour');
+
+    let guard = 0;
+    while (readBattle().pending && guard < 50) { await submitPendingDice(); guard++; }
+    assert(!readBattle().pending, 'no pending player moral rolls');
+    assert(readBattle().phase === 'tyranid', 'second side (TYR) turn after first side');
+    assert(readBattle().round === 1, 'round not advanced before second side');
+
+    clickByText(doc, 'Simuler la phase Tyranide');
+    await sleep(30);
+
+    guard = 0;
+    while (readBattle().pending && guard < 50) { await submitPendingDice(); guard++; }
+    assert(!readBattle().pending, 'no pending Tyranid dice');
+    const beforeAdvance = readBattle();
+    assert(beforeAdvance.phase === 'tyranid', 'still in second side phase');
+    assert(beforeAdvance.tyrPhaseResolvedRound === beforeAdvance.round, 'second side phase resolved');
+    const advanceBtn = findButton('Passer à la phase Joueur');
+    assert(advanceBtn && !advanceBtn.disabled, 'can finish second side');
+    advanceBtn.click();
+    await sleep(30);
+
+    const after = readBattle();
+    assert(after.round === 2, 'round advances to 2 after both sides, not back to round 1');
+    assert(after.phase === 'player', 'next round starts with player when SM had initiative');
+    assert(after.playerStep === 'move', 'next round starts in movement');
+    assert(!after.pending, 'no stale pending rolls');
+    assert(after._tyrQueue == null, 'no stale Tyranid queue');
+    assert((after.tyrMoveTrails || []).length === 0, 'previous movement trails cleared');
+    (after.units || []).forEach((u) => {
+      assert(u.turn, 'turn flags exist');
+      assert(!u.turn.moved && !u.turn.advanced && !u.turn.fellBack && !u.turn.shot && !u.turn.charged && !u.turn.fought, 'unit turn flags reset');
+      assert((u.turn.moveHistory || []).length === 0, 'unit move history reset');
+      assert((u.turn.movedInches || 0) === 0, 'unit moved inches reset');
+    });
+    dom.window.close();
+  });
+
   await test('tyranid phase can be simulated when tyr starts', async () => {
     const dom = new JSDOM(html, { runScripts: 'dangerously', resources: 'usable', url: 'http://localhost/' });
     await new Promise((r) => setTimeout(r, 80));

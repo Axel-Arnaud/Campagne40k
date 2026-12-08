@@ -1581,6 +1581,7 @@
       b.round += 1; spawnReserves(b);
       b.cp.SM = (b.cp.SM || 0) + 1; b.cp.TYR = (b.cp.TYR || 0) + 1;
       beginSideTurn(b, 'SM'); beginSideTurn(b, 'TYR');
+      b.tyrMoveTrails = [];
       b.phase = 'player'; b.playerStep = 'move';
       logEvent(b, 'Round ' + b.round + ' — Flame Bearers commencent.');
       save(); render();
@@ -3685,7 +3686,7 @@
     } else if (b.phase === 'tyranid') {
       var already = b.tyrPhaseResolvedRound === b.round;
       row.appendChild(btn(already ? 'Phase Tyranide simulée' : 'Simuler la phase Tyranide', { className: 'primary', disabled: already || !!b.pending, onClick: runTyranidPhase }));
-      row.appendChild(btn('Passer à la phase Joueur', { className: '', disabled: !already || !!b.pending, onClick: enterPlayerPhase }));
+      row.appendChild(btn('Passer à la phase Joueur', { className: '', disabled: !already || !!b.pending, onClick: endTyranidTurn }));
     } else if (b.phase === 'player') {
       row.appendChild(btn(nextStepLabel(b.playerStep), { className: 'primary', disabled: !!b.pending, onClick: nextPlayerStep }));
       if (b.playerStep === 'move') row.appendChild(btn("Annuler mouvement (unité sélectionnée)", { className: 'ghost', disabled: !!b.pending, onClick: function () { var uid = state.ui.moveUnitId || state.ui.selectedUnitId; if (uid) undoLastMoveForUnit(uid); } }));

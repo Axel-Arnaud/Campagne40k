@@ -61,7 +61,7 @@ node tools\build.mjs            # rebuild index.html, sw.js, manifest, icônes (
 node tools\refresh.mjs --selftest
 node tools\refresh.mjs           # régénère data/rules.json + rebind overrides (réseau)
 node tools\verify.mjs           # N checks (données, structure, CSP, offline, déterminisme)
-tools\run-dom-tests.cmd         # 13 tests jsdom (jsdom dans %TEMP%\opencode\node_modules)
+tools\run-dom-tests.cmd         # 14 tests jsdom (jsdom dans %TEMP%\opencode\node_modules)
 ```
 
 ## Fichiers générés
