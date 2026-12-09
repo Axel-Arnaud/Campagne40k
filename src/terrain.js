@@ -412,6 +412,15 @@
     var x = gx * cell + cell / 2;
     var y = gy * cell + cell / 2;
     if (x < 0 || y < 0 || x > d.w || y > d.h) return true;
+    if (opts && opts.blockedPoints && opts.blockedPoints.length) {
+      for (var b = 0; b < opts.blockedPoints.length; b += 1) {
+        var blockedPoint = opts.blockedPoints[b];
+        var px = Number(blockedPoint.x) || 0, py = Number(blockedPoint.y) || 0;
+        var r = Number(blockedPoint.r) || 0;
+        var bdx = x - px, bdy = y - py;
+        if (bdx * bdx + bdy * bdy < r * r) return true;
+      }
+    }
     if (opts && opts.flying) return false;
     for (var i = 0; i < (terrain || []).length; i += 1) {
       var p = terrain[i];

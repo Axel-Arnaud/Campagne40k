@@ -1,9 +1,142 @@
 {
   "sourceVersion": "2026-12-04 20:51:58",
   "sourceHash": "0591f7bf176fa3c0d8b35ed5ca49e545d581b9e624b38cf98ffe2ca8f2902375",
-  "leaders": [],
+  "leaders": [
+    {
+      "leaderId": "000000460",
+      "attachedId": "000000471"
+    },
+    {
+      "leaderId": "000000461",
+      "attachedId": "000000471"
+    },
+    {
+      "leaderId": "000000462",
+      "attachedId": "000000490"
+    },
+    {
+      "leaderId": "000000463",
+      "attachedId": "000000467"
+    },
+    {
+      "leaderId": "000000218",
+      "attachedId": "000003698"
+    },
+    {
+      "leaderId": "000000135",
+      "attachedId": "000000231"
+    },
+    {
+      "leaderId": "000003839",
+      "attachedId": "000003842"
+    },
+    {
+      "leaderId": "000001174",
+      "attachedId": "000003698"
+    },
+    {
+      "leaderId": "000000218",
+      "attachedId": "000001606"
+    },
+    {
+      "leaderId": "000001172",
+      "attachedId": "000004231"
+    },
+    {
+      "leaderId": "000001174",
+      "attachedId": "000000071"
+    },
+    {
+      "leaderId": "000002688",
+      "attachedId": "000000475"
+    },
+    {
+      "leaderId": "000002688",
+      "attachedId": "000000471"
+    },
+    {
+      "leaderId": "000002688",
+      "attachedId": "000002687"
+    },
+    {
+      "leaderId": "000004202",
+      "attachedId": "000000469"
+    },
+    {
+      "leaderId": "000000218",
+      "attachedId": "000000071"
+    },
+    {
+      "leaderId": "000003839",
+      "attachedId": "000003843"
+    },
+    {
+      "leaderId": "000002694",
+      "attachedId": "000002692"
+    },
+    {
+      "leaderId": "000004117",
+      "attachedId": "000000482"
+    },
+    {
+      "leaderId": "000000225",
+      "attachedId": "000001606"
+    },
+    {
+      "leaderId": "000001174",
+      "attachedId": "000001606"
+    },
+    {
+      "leaderId": "000000225",
+      "attachedId": "000000071"
+    },
+    {
+      "leaderId": "000001172",
+      "attachedId": "000004249"
+    },
+    {
+      "leaderId": "000000219",
+      "attachedId": "000000231"
+    },
+    {
+      "leaderId": "000000499",
+      "attachedId": "000000476"
+    },
+    {
+      "leaderId": "000004202",
+      "attachedId": "000000468"
+    },
+    {
+      "leaderId": "000000225",
+      "attachedId": "000003698"
+    },
+    {
+      "leaderId": "000002694",
+      "attachedId": "000000484"
+    },
+    {
+      "leaderId": "000002694",
+      "attachedId": "000002691"
+    },
+    {
+      "leaderId": "000004202",
+      "attachedId": "000002692"
+    },
+    {
+      "leaderId": "000004202",
+      "attachedId": "000002691"
+    },
+    {
+      "leaderId": "000003840",
+      "attachedId": "000003842"
+    },
+    {
+      "leaderId": "000003840",
+      "attachedId": "000003843"
+    }
+  ],
   "options": {},
   "points": {},
   "capLimits": {},
-  "note": "Overrides v0.4 — vide, structure compatible Ap40k."
+  "note": "Leader attachments from Wahapedia Datasheets_leader.csv; LEADER only (not SUPPORT); filtered to embedded datasheets."
 }

@@ -446,6 +446,69 @@
 
   function parseModelCount(comp) { var m = String(comp || '').match(/(\d+)/); return m ? parseInt(m[1], 10) : 1; }
 
+  function isAttachedLeader(u) { return !!(u && u.attachedTo); }
+  function bodyguardOf(battle, leader) {
+    if (!leader || !leader.attachedTo) return null;
+    return (battle.units || []).find(function (u) { return u.id === leader.attachedTo; }) || null;
+  }
+  function attachedLeadersOf(battle, bodyguardId, includeDead) {
+    return (battle.units || []).filter(function (u) {
+      return u.attachedTo === bodyguardId && (includeDead || isAlive(u));
+    });
+  }
+  function releaseAttachedLeaders(battle, bodyguard) {
+    if (!battle || !bodyguard) return;
+    attachedLeadersOf(battle, bodyguard.id, true).forEach(function (leader) { leader.attachedTo = null; });
+  }
+  function normalizeAttachedLeaders(battle) {
+    if (!battle || !Array.isArray(battle.units)) return;
+    battle.units.forEach(function (u) {
+      if (!isAttachedLeader(u)) return;
+      var bodyguard = bodyguardOf(battle, u);
+      if (!bodyguard || !isAlive(bodyguard)) u.attachedTo = null;
+      else u.pos = { x: bodyguard.pos.x, y: bodyguard.pos.y };
+    });
+    battle.units.forEach(function (u) { if (!isAttachedLeader(u)) syncAttachedLeaders(battle, u); });
+  }
+  function syncAttachedLeaders(battle, bodyguard) {
+    if (!battle || !bodyguard || isAttachedLeader(bodyguard)) return;
+    var pos = bodyguard.pos && isFinite(bodyguard.pos.x) && isFinite(bodyguard.pos.y) ? bodyguard.pos : { x: 50, y: 50 };
+    attachedLeadersOf(battle, bodyguard.id, true).forEach(function (leader) {
+      leader.pos = { x: pos.x, y: pos.y };
+    });
+  }
+  function leaderMappings() { return (overrides && overrides.leaders) || []; }
+  function canLeaderAttach(leaderDatasheetId, attachedDatasheetId) {
+    return leaderMappings().some(function (m) {
+      return String(m.leaderId) === String(leaderDatasheetId) && String(m.attachedId) === String(attachedDatasheetId);
+    });
+  }
+  function leaderOptions(leaderDatasheetId) {
+    var ids = [];
+    leaderMappings().forEach(function (m) {
+      if (String(m.leaderId) !== String(leaderDatasheetId)) return;
+      if (ids.indexOf(String(m.attachedId)) === -1) ids.push(String(m.attachedId));
+    });
+    return ids;
+  }
+  function isLeaderUnit(ds) {
+    return !!(ds && (ds.abilities || []).some(function (a) { return a.name === 'Leader'; }));
+  }
+  function attachLeaders(battle, leaderAttachments) {
+    var map = leaderAttachments || {};
+    Object.keys(map).forEach(function (leaderDatasheetId) {
+      var attachedDatasheetId = String(map[leaderDatasheetId] || '');
+      if (!attachedDatasheetId || !canLeaderAttach(leaderDatasheetId, attachedDatasheetId)) return;
+      var leader = (battle.units || []).find(function (u) { return u.side === 'SM' && u.datasheetId === String(leaderDatasheetId); });
+      var bodyguard = (battle.units || []).find(function (u) { return u.side === 'SM' && u.datasheetId === attachedDatasheetId; });
+      if (!leader || !bodyguard || leader === bodyguard || leader.attachedTo) return;
+      if (attachedLeadersOf(battle, bodyguard.id, true).length > 0) return; // un garde du corps ne peut avoir qu’un leader
+      leader.attachedTo = bodyguard.id;
+      leader.leaderRole = 'Leader';
+      leader.pos = { x: bodyguard.pos.x, y: bodyguard.pos.y };
+    });
+  }
+
   function makeUnit(datasheetId, side, woundsBonus) {
     var ds = getDatasheet(datasheetId);
     if (!ds) return null;
@@ -544,6 +607,8 @@
     (config.smIds || []).forEach(function (id) { var wb = (window.FFHMCampaign && state.campaign) ? ((window.FFHMCampaign.entryOf(state.campaign, id) || {}).woundsBonus || 0) : 0; var u = makeUnit(id, 'SM', wb); if (u) battle.units.push(u); });
     (config.tyrIds || []).forEach(function (id) { var u = makeUnit(id, 'TYR'); if (u) battle.units.push(u); });
     placeDefaults(battle);
+    attachLeaders(battle, config.leaderAttachments);
+    (battle.units || []).forEach(function (u) { if (!isAttachedLeader(u)) syncAttachedLeaders(battle, u); });
     generateTerrain(battle);
     logEvent(battle, 'Bataille créée — ' + (mission ? mission.name : 'Mission 1') + '. Seed: ' + battle.seed);
     logEvent(battle, 'Table ' + battle.table.w + '" x ' + battle.table.h + '" — terrain auto: ' + battle.terrain.length + ' pièce(s) (seed ' + battle.terrainSeed + ').');
@@ -611,6 +676,32 @@
       ny = E.clamp(ny, yLo, yHi);
       u.pos = { x: nx, y: ny };
     });
+    repairTyranidSeparation(battle);
+  }
+
+  function repairTyranidSeparation(battle, onlyUnitId) {
+    var table = battle.table || { w: TW(), h: TH() };
+    var tyr = (battle.units || []).filter(function (u) { return u.side === 'TYR' && isAlive(u) && (!onlyUnitId || u.id === onlyUnitId); });
+    function tyrOverlap(u) { return unitOverlapsOther(u, u.pos, battle, function (o) { return o.side === 'TYR'; }); }
+    tyr.forEach(function (u) {
+      if (!tyrOverlap(u)) return;
+      var original = { x: u.pos.x, y: u.pos.y };
+      var maxRadius = Math.max(table.w, table.h) / 2;
+      for (var radius = 0.5; radius <= maxRadius; radius += 0.5) {
+        var found = false;
+        for (var angle = 0; angle < 360; angle += 30) {
+          var rad = angle * Math.PI / 180;
+          var candidate = {
+            x: E.clamp(original.x + (Math.cos(rad) * radius / table.w) * 100, 2, 98),
+            y: E.clamp(original.y + (Math.sin(rad) * radius / table.h) * 100, 2, 98)
+          };
+          u.pos = candidate;
+          if (!tyrOverlap(u)) { found = true; break; }
+        }
+        if (found) return;
+      }
+      u.pos = original; // aucune place trouvée : ne pas aggraver le placement ; le mouvement suivant pourra dégager
+    });
   }
 
   function makeSeededRng(seed) {
@@ -649,6 +740,7 @@
         u.pos = { x: E.clamp(20 + span, 3, 97), y: side === 'SM' ? 90 : 8 };
         u.turn = { moved: false, advanced: false, fellBack: false, shot: false, charged: false, fought: false, action: '', movedInches: 0, advanceRoll: 0, moveHistory: [] };
         battle.units.push(u);
+        if (u.side === 'TYR') repairTyranidSeparation(battle, u.id);
         battle.reservesArrived.push(key);
         added += 1;
         logEvent(battle, 'Réserve : ' + u.name + ' entre en jeu (' + (r.note || 'round ' + r.round) + ').');
@@ -794,16 +886,19 @@
     var pos = { x: unit.pos.x, y: unit.pos.y };
     if (!isFinite(pos.x) || !isFinite(pos.y)) {
       unit.pos = { x: drag.startPos.x, y: drag.startPos.y };
+      syncAttachedLeaders(b, unit);
       render(); return;
     }
     if (b.phase === 'deploy') {
       var dep = canDeployAt(b, unit, pos);
       if (!dep.ok) {
         unit.pos = { x: drag.startPos.x, y: drag.startPos.y };
+        syncAttachedLeaders(b, unit);
         logEvent(b, 'Déploiement refusé: ' + dep.reason);
         save(); render(); return;
       }
       unit.pos = { x: pos.x, y: pos.y };
+      syncAttachedLeaders(b, unit);
       logEvent(b, unit.name + ' déployé en (' + Math.round(unit.pos.x) + ',' + Math.round(unit.pos.y) + ').');
       save(); render(); return;
     }
@@ -813,6 +908,7 @@
       var res = finalizeMove(b, unit, drag.startPos, pos, drag.mode);
       if (!res.ok) {
         unit.pos = { x: drag.startPos.x, y: drag.startPos.y };
+        syncAttachedLeaders(b, unit);
         logEvent(b, 'Déplacement refusé: ' + res.error);
       }
       save(); render(); return;
@@ -820,6 +916,7 @@
 
     // other phases: revert
     unit.pos = { x: drag.startPos.x, y: drag.startPos.y };
+    syncAttachedLeaders(b, unit);
     render();
   }
 
@@ -839,6 +936,7 @@
       var zone = getMission(b.missionId).deployment.sm;
       pos.y = E.clamp(pos.y, zone.yMin, zone.yMax);
       unit.pos = { x: pos.x, y: pos.y };
+      syncAttachedLeaders(b, unit);
       logEvent(b, unit.name + ' déployé en (' + Math.round(unit.pos.x) + ',' + Math.round(unit.pos.y) + ').');
       save(); render(); return;
     }
@@ -873,7 +971,7 @@
     var b = state.battle;
     if (drag && b) {
       var unit = (b.units || []).find(function (u) { return u.id === drag.unitId; });
-      if (unit && drag.startPos) unit.pos = { x: drag.startPos.x, y: drag.startPos.y };
+      if (unit && drag.startPos) { unit.pos = { x: drag.startPos.x, y: drag.startPos.y }; syncAttachedLeaders(b, unit); }
     }
     state.ui.drag = null;
     state.ui._pendingDrag = null;
@@ -982,6 +1080,44 @@
     }
   }
 
+  function routeLength(points) {
+    var total = 0;
+    for (var i = 1; i < (points || []).length; i += 1) {
+      var a = points[i - 1], b = points[i];
+      var dx = b.x - a.x, dy = b.y - a.y;
+      total += Math.sqrt(dx * dx + dy * dy);
+    }
+    return total;
+  }
+
+  function routeClear(points, terrain, flying) {
+    if (flying) return true;
+    for (var i = 1; i < (points || []).length; i += 1) {
+      if (T.movementBlocked(points[i - 1], points[i], terrain, { flying: false }).blocked) return false;
+    }
+    return true;
+  }
+
+  /** Longueur du plus court trajet en décor (ligne, coudes ou courbe lissée), ou null. */
+  function routeDistanceAroundTerrain(fromIn, toIn, flying, remaining) {
+    var directDistance = E.distPointsInches(fromIn, toIn, tableOf());
+    var terrain = terrainOf();
+    var landed = !flying && T.insideTerrain(toIn, terrain);
+    var destinationBlocked = !!(landed && (T.TYPES[landed.type] || {}).blocksMovement);
+    var directBlocked = !flying && T.movementBlocked(fromIn, toIn, terrain, { flying: false }).blocked;
+    if (!directBlocked && !destinationBlocked) return directDistance;
+    if (flying) return directDistance;
+
+    var raw = T.findPath(fromIn, toIn, tableOf(), terrain, { flying: false, cell: 1 });
+    if (!raw || !raw.length) return null;
+    var points = raw.slice();
+    points[0] = { x: fromIn.x, y: fromIn.y };
+    points[points.length - 1] = { x: toIn.x, y: toIn.y };
+    if (!routeClear(points, terrain, flying)) return null;
+    if (destinationBlocked) return null;
+    return routeLength(points);
+  }
+
   function finalizeMove(battle, unit, startPos, destPos, mode) {
     E.ensureTurnFlags(unit);
     if (!isAlive(unit)) return { ok: false, error: 'Unité détruite.' };
@@ -1011,7 +1147,6 @@
     var dy = (destPos.y - startPos.y) / 100 * TH();
     var dist = Math.sqrt(dx * dx + dy * dy);
     if (dist <= 0.05) return { ok: false, error: 'Aucun déplacement.' };
-    if (dist > remaining + 0.25) return { ok: false, error: 'Trop loin (' + dist.toFixed(1) + '" > ' + remaining.toFixed(1) + '" restants).' };
 
     var wouldEnd = { pos: { x: destPos.x, y: destPos.y }, side: unit.side, woundsRemaining: 1, woundsPerModel: 1, status: 'active' };
     var tooClose = battle.units.some(function (other) {
@@ -1022,32 +1157,38 @@
       return { ok: false, error: 'Mouvement invalide: finirait à 2\" d\'un ennemi (déclarez une charge).' };
     }
 
-    // terrain (règles 11e) : pas de traversée d'un obstacle infranchissable
+    // terrain (règles 11e) : routage détourné (coudes/courbes lissées), longueur totale maximale conservée
     var flying = hasKeyword(unit, 'Fly');
     var fromIn = { x: startPos.x / 100 * TW(), y: startPos.y / 100 * TH() };
     var toIn = { x: destPos.x / 100 * TW(), y: destPos.y / 100 * TH() };
-    var blocked = T.movementBlocked(fromIn, toIn, terrainOf(), { flying: flying, ignoreId: unit.id });
-    if (blocked.blocked) {
-      var bt = T.TYPES[blocked.type] || {};
-      return { ok: false, error: 'Chemin bloqué par ' + (bt.label || 'un obstacle') + ' — contournez-le.' };
+    var routeDistance = routeDistanceAroundTerrain(fromIn, toIn, flying, remaining);
+    if (routeDistance === null) {
+      return { ok: false, error: 'Chemin bloqué ou destination infranchissable : aucun contournement valide.' };
+    }
+    if (routeDistance > remaining + 0.25) {
+      return { ok: false, error: 'Trop loin sur le chemin détourné (' + routeDistance.toFixed(1) + '" > ' + remaining.toFixed(1) + '" restants).' };
     }
     var landed = T.insideTerrain(toIn, terrainOf());
     if (landed && (T.TYPES[landed.type] || {}).blocksMovement) {
-      return { ok: false, error: 'Destination dans un obstacle infranchissable (' + T.TYPES[landed.type].label + ').' };
+      return { ok: false, error: 'Destination dans un obstacle infranchissable (' + ((T.TYPES[landed.type] || {}).label || 'terrain') + ').' };
+    }
+    if (unit.side === 'TYR' && unitOverlapsOther(unit, destPos, battle, function (o) { return o.side === 'TYR'; })) {
+      return { ok: false, error: 'Mouvement invalide: destination superposée avec une unité Tyranide.' };
     }
 
     unit.pos = { x: destPos.x, y: destPos.y };
+    syncAttachedLeaders(battle, unit);
     unit.turn.moved = true;
     unit.turn.advanced = (mode === 'advance');
     unit.turn.fellBack = (mode === 'fallback');
     unit.turn.action = mode;
-    unit.turn.movedInches = (unit.turn.movedInches || 0) + dist;
+    unit.turn.movedInches = (unit.turn.movedInches || 0) + routeDistance;
     if (!Array.isArray(unit.turn.moveHistory)) unit.turn.moveHistory = [];
-    unit.turn.moveHistory.push({ from: { x: startPos.x, y: startPos.y }, to: { x: unit.pos.x, y: unit.pos.y }, dist: dist, mode: mode, round: battle.round, phase: battle.phase, step: battle.playerStep });
+    unit.turn.moveHistory.push({ from: { x: startPos.x, y: startPos.y }, to: { x: unit.pos.x, y: unit.pos.y }, dist: routeDistance, mode: mode, round: battle.round, phase: battle.phase, step: battle.playerStep });
     state.ui.lastMove = { unitId: unit.id, from: { x: startPos.x, y: startPos.y }, to: { x: unit.pos.x, y: unit.pos.y }, mode: mode, advanceRoll: unit.turn._advanceRoll || unit.turn.advanceRoll || 0, round: battle.round, phase: battle.phase, step: battle.playerStep };
     var rem = Math.max(0, maxTotal - unit.turn.movedInches);
     var label = mode === 'advance' ? 'Avance' : (mode === 'fallback' ? 'Repli' : 'Mouvement');
-    logEvent(battle, unit.name + ' : ' + label + ' de ' + dist.toFixed(1) + '" (reste ' + rem.toFixed(1) + '").');
+    logEvent(battle, unit.name + ' : ' + label + ' de ' + routeDistance.toFixed(1) + '" (reste ' + rem.toFixed(1) + '").');
     return { ok: true };
   }
 
@@ -1062,6 +1203,7 @@
     if (unit.turn.shot || unit.turn.charged || unit.turn.fought) { logEvent(b, 'Annulation impossible: l\'unité a déjà agi.'); save(); render(); return; }
     var last = hist.pop();
     unit.pos = { x: last.from.x, y: last.from.y };
+    syncAttachedLeaders(b, unit);
     unit.turn.movedInches = Math.max(0, (unit.turn.movedInches || 0) - (last.dist || 0));
     if (hist.length === 0) {
       unit.turn.moved = false;
@@ -1183,8 +1325,18 @@
     if (target.side === attacker.side) return { ok: false, error: 'Cible invalide.' };
 
     E.ensureTurnFlags(attacker);
-    var ds = getDatasheet(attacker.datasheetId);
-    var weapon = (ds.weapons || [])[weaponIndex];
+    var weaponSource = attacker;
+    var weaponSlot = weaponIndex;
+    if (typeof weaponIndex === 'string' && weaponIndex.indexOf(':') !== -1) {
+      var refParts = weaponIndex.split(':');
+      weaponSource = battle.units.find(function (u) { return u.id === refParts[0]; }) || null;
+      weaponSlot = parseInt(refParts[1], 10);
+      if (!weaponSource || !isAlive(weaponSource) || weaponSource.side !== attacker.side || (weaponSource.id !== attacker.id && weaponSource.attachedTo !== attacker.id)) {
+        return { ok: false, error: 'Source d’arme invalide.' };
+      }
+    } else if (typeof weaponIndex === 'string') weaponSlot = parseInt(weaponIndex, 10);
+    var sourceDs = weaponSource ? getDatasheet(weaponSource.datasheetId) : null;
+    var weapon = (sourceDs && sourceDs.weapons ? sourceDs.weapons : [])[weaponSlot];
     if (!weapon) return { ok: false, error: 'Arme invalide.' };
 
     if (weapon.type === 'Ranged') {
@@ -1208,7 +1360,7 @@
       if (distInches(attacker, target) > E.RULES.engagementHorizontal) return { ok: false, error: 'Cible non engagée (portée de combat : 2").' };
     }
 
-    var attacks = rollAttacks(weapon, modelsAlive(attacker), battle);
+    var attacks = rollAttacks(weapon, modelsAlive(weaponSource || attacker), battle);
     var hitOn = E.parseTarget(weapon.type === 'Melee' ? weapon.WS : weapon.BS);
     var woundOn = E.toWoundNeeded(Number(weapon.S) || 4, Number(getModelStat(target, 'T', 4)) || 4);
     var saveOn = getModelStat(target, 'SV', '5+');
@@ -1300,13 +1452,43 @@
     finishAttack(battle, p, rollDamageExpr(p.damageExpr !== undefined ? p.damageExpr : p.damage, failed, battle));
   }
 
+  /** Allocation 11e demandée : garde du corps d’abord, puis personnage(s) leader. */
+  function applyDamageWithAttached(battle, target, damage, attacker) {
+    var incoming = Math.max(0, Number(damage) || 0);
+    if (!target || incoming <= 0) return 0;
+    if (isAttachedLeader(target)) {
+      var parentBodyguard = bodyguardOf(battle, target);
+      if (parentBodyguard && isAlive(parentBodyguard)) target = parentBodyguard;
+    }
+    var totalDealt = 0;
+    var leaders = attachedLeadersOf(battle, target.id, false);
+    var bodyguardWasAlive = isAlive(target);
+    var bodyguardDealt = E.applyDamage(target, incoming);
+    totalDealt += bodyguardDealt;
+    var remaining = Math.max(0, incoming - bodyguardDealt);
+    if (bodyguardWasAlive && !isAlive(target)) {
+      onUnitDestroyed(battle, attacker, target);
+      releaseAttachedLeaders(battle, target);
+    }
+    for (var i = 0; i < leaders.length && remaining > 0; i += 1) {
+      var leader = leaders[i];
+      if (!leader || !isAlive(leader)) continue;
+      var leaderWasAlive = true;
+      var leaderDealt = E.applyDamage(leader, remaining);
+      totalDealt += leaderDealt;
+      remaining = Math.max(0, remaining - leaderDealt);
+      if (!isAlive(leader)) onUnitDestroyed(battle, attacker, leader);
+      if (!leaderWasAlive) leader.attachedTo = null;
+    }
+    return totalDealt;
+  }
+
   function finishAttack(battle, p, damageTotal) {
     var attacker = battle.units.find(function (u) { return u.id === p.attackerId; });
     var target = battle.units.find(function (u) { return u.id === p.targetId; });
     if (target && damageTotal > 0) {
-      var dealt = E.applyDamage(target, damageTotal);
-      logEvent(battle, 'Dégâts: ' + dealt + ' sur ' + target.name + ' (reste ' + target.woundsRemaining + ' PV).');
-      if (!isAlive(target)) onUnitDestroyed(battle, attacker, target);
+      var dealt = applyDamageWithAttached(battle, target, damageTotal, attacker);
+      logEvent(battle, 'Dégâts: ' + dealt + ' dans l’unité (garde du corps d’abord, leader ensuite).');
     } else if (target) {
       logEvent(battle, 'Aucun dégât sur ' + target.name + '.');
     }
@@ -1382,7 +1564,7 @@
   }
 
   function startMoralRolls(battle, side) {
-    var units = battle.units.filter(function (u) { return u.side === side && isAlive(u); });
+    var units = battle.units.filter(function (u) { return u.side === side && isAlive(u) && !isAttachedLeader(u); });
     var toTest = units.filter(needsBattleShock);
     if (toTest.length === 0) {
       logEvent(battle, 'Aucun test de moral nécessaire pour ' + (side === 'SM' ? 'Flame Bearers' : 'Tyranides') + '.');
@@ -1754,13 +1936,115 @@
   }
 
   /** Le point à une fraction t du segment reste-t-il légal ? */
+  function unitModelsAtPercent(u, pos) {
+    var candidate = Object.assign({}, u, { pos: { x: pos.x, y: pos.y } });
+    return modelPositions(candidate, TW(), TH());
+  }
+
+  function unitOverlapsOther(unit, pos, battle, otherFilter) {
+    if (!unit || !pos || !battle) return false;
+    var ownModels = unitModelsAtPercent(unit, pos);
+    if (!ownModels.length) return false;
+    return (battle.units || []).some(function (o) {
+      if (o.id === unit.id || !isAlive(o) || isAttachedLeader(o)) return false;
+      if (otherFilter && !otherFilter(o)) return false;
+      var otherModels = modelPositions(o, TW(), TH());
+      return ownModels.some(function (a) { return otherModels.some(function (b) { return modelsOverlap(a, b); }); });
+    });
+  }
+
+  function unitBlockedPoints(unit, battle) {
+    var fromClearance = baseRadiusInches(unit);
+    return (battle.units || []).filter(function (o) {
+      return o.id !== unit.id && isAlive(o) && !isAttachedLeader(o) && o.side === unit.side;
+    }).map(function (o) {
+      var p = unitInches(o);
+      return { x: p.x, y: p.y, r: fromClearance + baseRadiusInches(o) + MODEL_GAP_IN };
+    });
+  }
+
+  /** Si la destination est bouchée, chercher une sortie libre autour (rayons/angle) dans le budget. */
+  function chargeSafeT(a, b, battle, unit, flying) {
+    function ok(t) {
+      var p = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+      if (!flying && T.movementBlocked(a, p, terrainOf(), { flying: false }).blocked) return false;
+      var inside = T.insideTerrain(p, terrainOf());
+      if (!flying && inside && (T.TYPES[inside.type] || {}).blocksMovement) return false;
+      return !unitOverlapsOther(unit, inchesToBoard(p.x, p.y), battle, function (o) { return o.side === unit.side; });
+    }
+    if (ok(1)) return 1;
+    if (!ok(0)) return 0;
+    var lo = 0, hi = 1;
+    for (var i = 0; i < 14; i += 1) { var mid = (lo + hi) / 2; if (ok(mid)) lo = mid; else hi = mid; }
+    return lo;
+  }
+
+  /** Charge : détour + troncature, jamais superposition avec un allié. */
+  function moveChargeToward(unit, targetPos, inches, battle, flying) {
+    var from = unitInches(unit);
+    var target = { x: targetPos.x / 100 * TW(), y: targetPos.y / 100 * TH() };
+    var budget = Math.max(0, Number(inches) || 0);
+    if (budget <= 0.001) return;
+    var blockedPoints = unitBlockedPoints(unit, battle);
+    var raw = AI.pathToward(from, target, tableOf(), terrainOf(), { flying: flying, blockedPoints: blockedPoints });
+    var waypoints = raw.length ? raw.concat([target]) : [target];
+    var cur = from, used = 0;
+    for (var i = 0; i < waypoints.length && used < budget - 0.001; i += 1) {
+      var wp = waypoints[i];
+      var seg = E.distPointsInches(cur, wp, tableOf());
+      if (seg <= 0.001) continue;
+      var allowed = Math.min(seg, budget - used);
+      var safeT = chargeSafeT(cur, wp, battle, unit, flying);
+      var t = allowed / seg; if (t > safeT) t = safeT;
+      if (t <= 0.001) break;
+      cur = { x: cur.x + (wp.x - cur.x) * t, y: cur.y + (wp.y - cur.y) * t };
+      used += seg * t;
+      if (t < 1) break;
+    }
+    var pos = inchesToBoard(cur.x, cur.y); unit.pos = { x: E.clamp(pos.x, 2, 98), y: E.clamp(pos.y, 2, 98) }; syncAttachedLeaders(battle, unit);
+  }
+
+  function findFreeRouteAround(unit, battle, from, dest, budget, flying) {
+    var terrain = terrainOf();
+    var table = tableOf();
+    var maxRadius = Math.max(1, Math.min(Number(budget) || 1, 8));
+    var blockedPoints = unitBlockedPoints(unit, battle);
+    function extraAt(p) {
+      return blockedPoints.some(function (e) {
+        var dx = p.x - e.x, dy = p.y - e.y, r = e.r || 0;
+        return dx * dx + dy * dy < r * r;
+      });
+    }
+    function destinationInsideBlocking(p) {
+      if (flying) return false;
+      var inside = T.insideTerrain(p, terrain);
+      return !!(inside && (T.TYPES[inside.type] || {}).blocksMovement);
+    }
+    for (var radius = 0.5; radius <= maxRadius; radius += 0.5) {
+      for (var angle = 0; angle < 360; angle += 30) {
+        var rad = angle * Math.PI / 180;
+        var candidate = { x: E.clamp(dest.x + Math.cos(rad) * radius, 0.1, table.w - 0.1), y: E.clamp(dest.y + Math.sin(rad) * radius, 0.1, table.h - 0.1) };
+        var candidatePct = inchesToBoard(candidate.x, candidate.y);
+        if (unitOverlapsOther(unit, candidatePct, battle, unit.side === 'TYR' ? function (o) { return o.side === 'TYR'; } : null)) continue;
+        if (destinationInsideBlocking(candidate)) continue;
+        var route = AI.pathToward(from, candidate, table, terrain, { flying: flying, blockedPoints: blockedPoints });
+        if (route.length) return route;
+        if (!T.movementBlocked(from, candidate, terrain, { flying: flying }).blocked && !extraAt(candidate)) return [candidate];
+        if (flying && !unitOverlapsOther(unit, candidatePct, battle, null)) return [candidate];
+      }
+    }
+    return [];
+  }
+
   function safeStopT(a, b, battle, unit, flying) {
     function ok(t) {
       var p = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
       var inside = T.insideTerrain(p, terrainOf());
+      if (!flying && T.movementBlocked(a, p, terrainOf(), { flying: false }).blocked) return false;
       if (!flying && inside && (T.TYPES[inside.type] || {}).blocksMovement) return false;
+      if (unit.side === 'TYR' && unitOverlapsOther(unit, inchesToBoard(p.x, p.y), battle, function (o) { return o.side === 'TYR'; })) return false;
       return !battle.units.some(function (o) {
-        if (o.id === unit.id || o.side === unit.side || !isAlive(o)) return false;
+        if (o.id === unit.id || o.side === unit.side || !isAlive(o) || isAttachedLeader(o)) return false;
         return E.distPointsInches(p, unitInches(o), tableOf()) <= E.RULES.engagementHorizontal + 0.05;
       });
     }
@@ -1815,8 +2099,15 @@
       logEvent(battle, unit.name + ' : Avance (D6 = ' + advanceRoll + '").');
     }
 
-    var waypoints = AI.pathToward(from, dest, tableOf(), terrainOf(), { flying: flying });
-    if (!waypoints.length) waypoints = [dest];
+    var waypoints = AI.pathToward(from, dest, tableOf(), terrainOf(), { flying: flying, blockedPoints: unitBlockedPoints(unit, battle) });
+    if (!waypoints.length) {
+      // Chemin direct indisponible : tenter un contournement, jamais retomber en ligne droite bloquée.
+      var directTerrainBlocked = !flying && T.movementBlocked(from, dest, terrainOf(), { flying: false }).blocked;
+      var directUnitBlocked = unitOverlapsOther(unit, inchesToBoard(dest.x, dest.y), battle, function (o) { return o.side === unit.side; });
+      if (!directTerrainBlocked && !directUnitBlocked) waypoints = [dest];
+      // Si un détour A* n’a pas été trouvé, on laisse le solveur choisir une sortie/destination libre.
+      else waypoints = findFreeRouteAround(unit, battle, from, dest, budget, flying);
+    }
 
     var cur = from;
     var used = 0;
@@ -1845,6 +2136,11 @@
 
     var fromPos = { x: unit.pos.x, y: unit.pos.y };
     unit.pos = { x: E.clamp(cur.x / TW() * 100, 2, 98), y: E.clamp(cur.y / TH() * 100, 2, 98) };
+    if (unit.side === 'TYR' && unitOverlapsOther(unit, unit.pos, battle, function (o) { return o.side === 'TYR'; })) {
+      // Sécurité finale : ne jamais valider une superposition ; trouver la place libre la plus proche.
+      repairTyranidSeparation(battle, unit.id);
+    }
+    syncAttachedLeaders(battle, unit);
     unit.turn.moved = true;
     unit.turn.advanced = advance;
     unit.turn.advanceRoll = advance ? advanceRoll : (unit.turn.advanceRoll || 0);
@@ -1906,9 +2202,8 @@
     var failed = 0; saveRolls.forEach(function (r) { if (r < effSave) failed++; });
     logEvent(battle, 'Sauvegardes: [' + saveRolls.join(',') + '] => ' + failed + ' non sauvegardée(s).');
     if (failed > 0) {
-      var dealt = E.applyDamage(target, rollDamageExpr(weapon.D, failed, battle));
-      logEvent(battle, 'Dégâts: ' + dealt + ' sur ' + target.name + ' (reste ' + target.woundsRemaining + ' PV).');
-      if (!isAlive(target)) onUnitDestroyed(battle, attacker, target);
+      var dealt = applyDamageWithAttached(battle, target, rollDamageExpr(weapon.D, failed, battle), attacker);
+      logEvent(battle, 'Dégâts: ' + dealt + ' dans ' + target.name + ' (garde du corps d’abord, leader ensuite).');
     }
     return false;
   }
@@ -1979,7 +2274,7 @@
     var range = parseInt(String(weapon.range || '0').replace(/[^0-9]/g, ''), 10) || 0;
     var from = unitInches(unit);
     var targets = battle.units.filter(function (other) {
-      if (other.side === unit.side || !isAlive(other)) return false;
+      if (other.side === unit.side || !isAlive(other) || isAttachedLeader(other)) return false;
       var p = unitInches(other);
       if (E.distPointsInches(from, p, tableOf()) > range) return false;
       if (E.isEngaged(other, battle)) return false; // cible non engagée (11e)
@@ -2005,20 +2300,16 @@
     if (!target || !isAlive(target)) return;
     var d = distInches(unit, target);
     if (d > E.RULES.chargeMax || d <= E.RULES.engagementHorizontal) return;
-    var blockedPath = T.movementBlocked(unitInches(unit), unitInches(target), terrainOf(), { flying: unitIsFlying(unit), ignoreId: unit.id });
-    if (blockedPath.blocked) {
-      logEvent(battle, unit.name + ' : charge impossible, ' + ((T.TYPES[blockedPath.type] || {}).label || 'un obstacle') + ' bloque la voie.');
-      return;
-    }
+    // Le déplacement de charge cherchera un contournement (coudes/courbe) au lieu de renoncer au simple décor en chemin.
     var roll = E.rollDice(battle, 2);
     var total = E.sum(roll);
     logEvent(battle, unit.name + ' [' + dec.profile + '] tente une charge sur ' + target.name + ' : 2D6 [' + roll.join(', ') + '] = ' + total + '" (distance ' + d.toFixed(1) + '").');
     if (total >= Math.ceil(d)) {
       unit.turn.charged = true; unit.turn.moved = true; unit.turn.action = 'charge';
       var stopDist = Math.max(0, d - 1.5);
-      E.moveToward(unit, target.pos, stopDist, tableOf());
+      moveChargeToward(unit, target.pos, stopDist, battle, unitIsFlying(unit));
       if (distInches(unit, target) > E.RULES.engagementHorizontal) {
-        E.moveToward(unit, target.pos, Math.max(0, distInches(unit, target) - (E.RULES.engagementHorizontal - 0.5)), tableOf());
+        moveChargeToward(unit, target.pos, Math.max(0, distInches(unit, target) - (E.RULES.engagementHorizontal - 0.5)), battle, unitIsFlying(unit));
       }
       logEvent(battle, unit.name + ' réussit sa charge.');
     } else {
@@ -2031,7 +2322,7 @@
     if (!isAlive(unit)) return false;
     E.ensureTurnFlags(unit);
     if (!E.canFight(unit, battle)) return false;
-    var targets = E.engagedWith(unit, battle).filter(isAlive);
+    var targets = E.engagedWith(unit, battle).filter(isAlive).filter(function (u) { return !isAttachedLeader(u); });
     if (targets.length === 0) return false;
     var prof = unitProfile(unit);
     if (prof === 'AMBUSH' || prof === 'MONSTER') {
@@ -2073,6 +2364,7 @@
     var b = state.battle;
     var renderingMap = state.screen === 'battle' && !!b && b.phase !== 'end';
     var appFullscreen = isMapFullscreen();
+    if (b) normalizeAttachedLeaders(b);
     clear(root);
     root.classList.toggle('app-fullscreen-active', appFullscreen);
     root.classList.toggle('map-fullscreen-active', renderingMap && appFullscreen);
@@ -2373,8 +2665,15 @@
       if (armyRuleErrors.length) { err.textContent = armyRuleErrors.join(' '); return; }
       var mid = state.ui.selectedMissionId || 'm1';
       var mObj = getMission(mid);
+      var leaderAttachments = {};
+      Object.keys(smState).forEach(function (leaderId) {
+        var pick = smState[leaderId] || {};
+        if (smIds.indexOf(leaderId) !== -1 && pick.on && pick.leaderAttachedTo && smIds.indexOf(pick.leaderAttachedTo) !== -1) {
+          leaderAttachments[leaderId] = pick.leaderAttachedTo;
+        }
+      });
       state.battle = newBattle({
-        missionId: mid, smIds: smIds, tyrIds: tyrIds,
+        missionId: mid, smIds: smIds, tyrIds: tyrIds, leaderAttachments: leaderAttachments,
         seed: seedInput.value || 'seed',
         terrainSeed: terrInput.value || (mid + '-' + state.ui.tableSize),
         tableSize: sizeSel.value,
@@ -2622,7 +2921,7 @@
       var defTyr = /^hormagaunts$/i.test(ds.name) || /^termagants$/i.test(ds.name);
       if ((side === 'SM' && defSm) || (side === 'TYR' && defTyr)) { selected[ds.id] = { on:true, costIndex:0, enhancementId:'', optionNotes:'' }; if (defSm) smDefSet = true; }
     });
-    function getSel(id){ if(!selected[id]) selected[id]={on:false,costIndex:0,enhancementId:'',optionNotes:''}; return selected[id]; }
+    function getSel(id){ if(!selected[id]) selected[id]={on:false,costIndex:0,enhancementId:'',leaderAttachedTo:'',optionNotes:''}; if(selected[id].leaderAttachedTo === undefined) selected[id].leaderAttachedTo=''; return selected[id]; }
     function currentPoints(ds){
       var sel=getSel(ds.id);
       var c=costFor(ds, sel);
@@ -2631,6 +2930,19 @@
     }
     function renderList() {
       clear(list);
+      // Nettoyage des rattachements leader invalides ou déjà revendiqués.
+      Object.keys(selected).forEach(function (leaderId) {
+        var s = getSel(leaderId);
+        if (!s.leaderAttachedTo) return;
+        if (!s.on || !selected[s.leaderAttachedTo] || !selected[s.leaderAttachedTo].on || !canLeaderAttach(leaderId, s.leaderAttachedTo)) { s.leaderAttachedTo = ''; return; }
+      });
+      var claimedLeaders = {};
+      Object.keys(selected).forEach(function (leaderId) {
+        var s = getSel(leaderId);
+        if (!s.on || !s.leaderAttachedTo) return;
+        if (claimedLeaders[s.leaderAttachedTo]) s.leaderAttachedTo = '';
+        else claimedLeaders[s.leaderAttachedTo] = leaderId;
+      });
       var q = String(filter.value || '').toLowerCase().trim();
       var shown = sheets.filter(function (ds) { return !q || String(ds.name || '').toLowerCase().includes(q); });
       function renderUnit(ds) {
@@ -2639,13 +2951,43 @@
         var head = el('label', { className: 'choice' });
         var cb = el('input', { type: 'checkbox' });
         cb.checked = !!sel.on;
-        cb.addEventListener('change', function () { sel.on = cb.checked; renderList(); if (window.refreshSetupPoints) window.refreshSetupPoints(); });
+        cb.addEventListener('change', function () {
+          sel.on = cb.checked;
+          if (!sel.on) {
+            sel.leaderAttachedTo = '';
+            Object.keys(selected).forEach(function (leaderId) { if (getSel(leaderId).leaderAttachedTo === ds.id) getSel(leaderId).leaderAttachedTo = ''; });
+          }
+          renderList(); if (window.refreshSetupPoints) window.refreshSetupPoints();
+        });
         head.appendChild(cb);
         head.appendChild(el('span', { className: 'label', text: ds.name + ' (' + currentPoints(ds) + ' pts, ' + (ds.roleLabel || ds.role || '') + ')' }));
         row.appendChild(head);
 
         if (sel.on) {
           var details = el('div', { className: 'small muted unit-options' });
+          // Leader (11e) : rattachement avant la bataille à un garde du corps éligible déjà sélectionné.
+          if (side === 'SM' && isLeaderUnit(ds)) {
+            var allowedBodies = leaderOptions(ds.id);
+            if (allowedBodies.length) {
+              var bodyChoices = Object.keys(selected).filter(function (bodyId) {
+                if (bodyId === ds.id || !selected[bodyId] || !selected[bodyId].on) return false;
+                if (allowedBodies.indexOf(bodyId) === -1) return false;
+                var bodyDs = getDatasheet(bodyId); if (!bodyDs) return false;
+                return Object.keys(selected).every(function (otherLeaderId) {
+                  return otherLeaderId === ds.id || !selected[otherLeaderId].on || selected[otherLeaderId].leaderAttachedTo !== bodyId;
+                });
+              });
+              var attachSel = el('select', { className: 'input' });
+              attachSel.appendChild(el('option', { value: '', text: 'Aucun rattachement' }));
+              bodyChoices.forEach(function (bodyId) {
+                var bodyDs = getDatasheet(bodyId);
+                attachSel.appendChild(el('option', { value: bodyId, text: bodyDs ? bodyDs.name : bodyId }));
+              });
+              attachSel.value = sel.leaderAttachedTo || '';
+              attachSel.addEventListener('change', function () { sel.leaderAttachedTo = attachSel.value; renderList(); if (window.refreshSetupPoints) window.refreshSetupPoints(); });
+              details.appendChild(field('Leader attaché à…', attachSel));
+            }
+          }
           var costs = (ds.costOptions && ds.costOptions.length) ? ds.costOptions : [{models:ds.composition||'', cost:ds.points||0}];
           if (costs.length > 1) {
             details.appendChild(el('div', { className: 'field-label', text: 'Taille / coût' }));
@@ -2769,6 +3111,20 @@
       }
     });
   }
+  function weaponChoices(unit, battle, type) {
+    var choices = [];
+    if (!unit) return choices;
+    var sources = [unit].concat(attachedLeadersOf(battle, unit.id, false));
+    sources.forEach(function (source) {
+      var ds = getDatasheet(source.datasheetId);
+      (ds && ds.weapons ? ds.weapons : []).forEach(function (w, i) {
+        if (w.type !== type) return;
+        choices.push({ value: source.id + ':' + i, source, weapon: w, label: (source.id === unit.id ? '' : source.name + ' — ') + w.name });
+      });
+    });
+    return choices;
+  }
+
   function isEligibleForEnhancement(unit, enh) {
     var ds = getDatasheet(unit.datasheetId);
     if (!ds) return false;
@@ -3214,6 +3570,7 @@
     // units
     b.units.forEach(function (u) {
       if (!isAlive(u)) return;
+      if (isAttachedLeader(u)) return; // leader intégré au marqueur de la garde du corps
       var cls = 'marker marker-unit ' + (u.side === 'SM' ? 'marker-sm' : 'marker-tyr');
       var canDrag = !state.ui.mapLocked && ((b.phase === 'deploy' && u.side === 'SM') || (b.phase === 'player' && b.playerStep === 'move' && u.side === 'SM' && !u.turn.fellBack && !u.turn.charged && !b.pending && (function(){ var baseM=getMove(u); var modeNow=state.ui.moveMode||'move'; var maxT=baseM; if(modeNow==='advance'){ var adv=(u.turn&&(u.turn._advanceRoll||u.turn.advanceRoll))||0; if(!adv) return true; maxT=baseM+adv; } return (maxT - ((u.turn&&u.turn.movedInches)||0)) > 0.05; })()));
       if (canDrag) cls += ' draggable';
@@ -3340,20 +3697,23 @@
       var pos = clampDragPosition(b2, unit, drag, snappedPos);
       if (!pos) return;
       unit.pos = { x: pos.x, y: pos.y };
+      syncAttachedLeaders(b2, unit);
       // Ne pas collisionner avec data-unit-id : sélection sur .marker-unit, socles SVG séparés.
       var marker = boardEl.querySelector('.marker-unit[data-unit-id="' + unit.id + '"]');
       if (marker) { marker.style.left = unit.pos.x + '%'; marker.style.top = unit.pos.y + '%'; }
       var lbl = boardEl.querySelector('.marker-label[data-unit-id="' + unit.id + '"]');
       if (lbl) { lbl.style.left = unit.pos.x + '%'; lbl.style.top = (unit.pos.y + 4) + '%'; }
       // Déplacer aussi les socles exacts en direct, pas seulement l'icône.
-      var svgBase = boardEl.querySelector('svg.board-grid [data-base-for="' + unit.id + '"]');
-      if (svgBase) {
-        var dcxIn = (unit.pos.x / 100) * TW();
-        var dcyIn = (unit.pos.y / 100) * TH();
+      var dcxIn = (unit.pos.x / 100) * TW();
+      var dcyIn = (unit.pos.y / 100) * TH();
+      var movingBases = [unit].concat(attachedLeadersOf(b2, unit.id, true)).map(function (u) { return u.id; });
+      movingBases.forEach(function (movingId) {
+        var svgBase = boardEl.querySelector('svg.board-grid [data-base-for="' + movingId + '"]');
+        if (!svgBase) return;
         var ocxIn = parseFloat(svgBase.getAttribute('data-cx')) || 0;
         var ocyIn = parseFloat(svgBase.getAttribute('data-cy')) || 0;
         svgBase.setAttribute('transform', 'translate(' + (dcxIn - ocxIn) + ' ' + (dcyIn - ocyIn) + ')');
-      }
+      });
       var dx2 = (unit.pos.x - drag.startPos.x) / 100 * TW();
       var dy2 = (unit.pos.y - drag.startPos.y) / 100 * TH();
       var distNow = Math.sqrt(dx2 * dx2 + dy2 * dy2);
@@ -3601,7 +3961,7 @@
       if (!state.ui.collapsedSections) state.ui.collapsedSections = {};
       state.ui.collapsedSections[sectionKey] = !card.open;
     });
-    var units = b.units.filter(function (u) { return u.side === side; });
+    var units = b.units.filter(function (u) { return u.side === side && !isAttachedLeader(u); });
     if (!units.length) { card.appendChild(el('p', { className: 'small muted', text: 'Aucune unité.' })); return card; }
     units.forEach(function (u) {
       var ds = getDatasheet(u.datasheetId);
@@ -3615,6 +3975,8 @@
       if (u.turn && u.turn.shot) flags.push('A tiré');
       if (u.turn && u.turn.charged) flags.push('A chargé');
       if (u.turn && u.turn.fought) flags.push('A combattu');
+      var attachedLeaders = attachedLeadersOf(b, u.id, true);
+      if (attachedLeaders.length) flags.push('Leader : ' + attachedLeaders.map(function (leader) { return leader.name + (isAlive(leader) ? '' : ' (détruit)'); }).join(', '));
       if (u.enhancement) flags.push('Amél: ' + u.enhancement.name);
       var displayName = (u.side === 'SM' ? '[SM] ' : '[TYR] ') + u.name + (!alive ? ' (DÉTRUITE)' : '');
       var entry = el('details', { className: 'unit-entry' });
@@ -3724,7 +4086,7 @@
     });
     box.appendChild(modeRow);
 
-    var smUnits = b.units.filter(function (u) { return u.side === 'SM' && isAlive(u); });
+    var smUnits = b.units.filter(function (u) { return u.side === 'SM' && isAlive(u) && !isAttachedLeader(u); });
     var sel = el('select', { className: 'input' });
     smUnits.forEach(function (u) { sel.appendChild(el('option', { value: u.id, text: u.name + (u.turn._advanceRoll ? ' (avance D6=' + u.turn._advanceRoll + ')' : '') })); });
     if (state.ui.selectedUnitId) sel.value = state.ui.selectedUnitId;
@@ -3749,21 +4111,21 @@
   function renderShootPanel(b) {
     var box = el('div', { className: 'subcard' });
     box.appendChild(el('h3', { text: 'Tir (jets manuels: touche puis blessure)' }));
-    var smUnits = b.units.filter(function (u) { return u.side === 'SM' && isAlive(u); });
-    var tyrUnits = b.units.filter(function (u) { return u.side === 'TYR' && isAlive(u); });
+    var smUnits = b.units.filter(function (u) { return u.side === 'SM' && isAlive(u) && !isAttachedLeader(u); });
+    var tyrUnits = b.units.filter(function (u) { return u.side === 'TYR' && isAlive(u) && !isAttachedLeader(u); });
     if (!smUnits.length || !tyrUnits.length) { box.appendChild(el('p', { className: 'small muted', text: 'Aucune cible.' })); return box; }
     var atkSel = el('select', { className: 'input' });
     smUnits.forEach(function (u) { atkSel.appendChild(el('option', { value: u.id, text: u.name + (u.turn.shot ? ' (a tiré)' : '') })); });
     var wepSel = el('select', { className: 'input' });
     var tgtSel = el('select', { className: 'input' });
     tyrUnits.forEach(function (u) { tgtSel.appendChild(el('option', { value: u.id, text: u.name })); });
-    function refreshWeapons() { clear(wepSel); var u=b.units.find(function(x){return x.id===atkSel.value;}); var ds=u?getDatasheet(u.datasheetId):null; (ds&&ds.weapons?ds.weapons:[]).forEach(function(w,i){ if(w.type==='Ranged') wepSel.appendChild(el('option',{value:String(i),text:w.name+' ('+w.range+', A'+w.A+')'})); }); if(!wepSel.firstChild) wepSel.appendChild(el('option',{value:'-1',text:'Aucune arme de tir'})); }
+    function refreshWeapons() { clear(wepSel); var u=b.units.find(function(x){return x.id===atkSel.value;}); var choices=weaponChoices(u,b,'Ranged'); choices.forEach(function(choice){ wepSel.appendChild(el('option',{value:choice.value,text:choice.label+' ('+choice.weapon.range+', A'+choice.weapon.A+')'})); }); if(!wepSel.firstChild) wepSel.appendChild(el('option',{value:'-1',text:'Aucune arme de tir'})); }
     atkSel.addEventListener('change', refreshWeapons); refreshWeapons();
     box.appendChild(field('Attaquant', atkSel));
     box.appendChild(field('Arme', wepSel));
     box.appendChild(field('Cible', tgtSel));
     box.appendChild(btn('Déclarer le tir', { className: 'primary', onClick: function () {
-      var res = startPlayerAttack(b, atkSel.value, tgtSel.value, parseInt(wepSel.value,10));
+      var res = startPlayerAttack(b, atkSel.value, tgtSel.value, wepSel.value);
       if (!res.ok) { logEvent(b, res.error); save(); render(); }
     }}));
     return box;
@@ -3772,8 +4134,8 @@
   function renderChargePanel(b) {
     var box = el('div', { className: 'subcard' });
     box.appendChild(el('h3', { text: 'Charge (2D6 manuel)' }));
-    var smUnits = b.units.filter(function (u) { return u.side === 'SM' && isAlive(u) && E.canCharge(u,b); });
-    var tyrUnits = b.units.filter(function (u) { return u.side === 'TYR' && isAlive(u); });
+    var smUnits = b.units.filter(function (u) { return u.side === 'SM' && isAlive(u) && !isAttachedLeader(u) && E.canCharge(u,b); });
+    var tyrUnits = b.units.filter(function (u) { return u.side === 'TYR' && isAlive(u) && !isAttachedLeader(u); });
     if (!smUnits.length || !tyrUnits.length) { box.appendChild(el('p', { className: 'small muted', text: 'Aucune charge possible.' })); return box; }
     var atkSel = el('select', { className: 'input' }); smUnits.forEach(function (u) { atkSel.appendChild(el('option',{value:u.id,text:u.name})); });
     var tgtSel = el('select', { className: 'input' });
@@ -3788,19 +4150,21 @@
   function renderFightPanel(b) {
     var box = el('div', { className: 'subcard' });
     box.appendChild(el('h3', { text: 'Combat (jets manuels: touche puis blessure)' }));
-    var smUnits = b.units.filter(function (u) { return u.side === 'SM' && isAlive(u) && E.canFight(u,b); });
+    var smUnits = b.units.filter(function (u) { return u.side === 'SM' && isAlive(u) && !isAttachedLeader(u) && E.canFight(u,b); });
     if (!smUnits.length) { box.appendChild(el('p', { className: 'small muted', text: 'Aucune unité SM engagée à activer.' })); return box; }
     var atkSel = el('select', { className: 'input' }); smUnits.forEach(function (u) { atkSel.appendChild(el('option',{value:u.id,text:u.name})); });
+    var wepSel = el('select', { className: 'input' });
     var tgtSel = el('select', { className: 'input' });
-    function refreshT() { clear(tgtSel); var a=b.units.find(function(x){return x.id===atkSel.value;}); var targets=a?E.engagedWith(a,b).filter(isAlive):[]; targets.forEach(function(u){ tgtSel.appendChild(el('option',{value:u.id,text:u.name})); }); if(!tgtSel.firstChild) tgtSel.appendChild(el('option',{value:'',text:'Aucune cible engagée'})); }
-    atkSel.addEventListener('change', refreshT); refreshT();
+    function refreshT() { clear(tgtSel); var a=b.units.find(function(x){return x.id===atkSel.value;}); var targets=a?E.engagedWith(a,b).filter(isAlive).filter(function(u){return !isAttachedLeader(u);}):[]; targets.forEach(function(u){ tgtSel.appendChild(el('option',{value:u.id,text:u.name})); }); if(!tgtSel.firstChild) tgtSel.appendChild(el('option',{value:'',text:'Aucune cible engagée'})); }
+    function refreshWeapons() { clear(wepSel); var a=b.units.find(function(x){return x.id===atkSel.value;}); var choices=weaponChoices(a,b,'Melee'); choices.forEach(function(choice){ wepSel.appendChild(el('option',{value:choice.value,text:choice.label})); }); if(!wepSel.firstChild) wepSel.appendChild(el('option',{value:'-1',text:'Aucune arme de mêlée'})); }
+    atkSel.addEventListener('change', function () { refreshT(); refreshWeapons(); }); refreshT(); refreshWeapons();
     box.appendChild(field('Attaquant', atkSel));
+    box.appendChild(field('Arme', wepSel));
     box.appendChild(field('Cible', tgtSel));
     box.appendChild(btn('Déclarer l\'attaque', { className: 'primary', onClick: function () {
       var a=b.units.find(function(x){return x.id===atkSel.value;}); if(!a){return;}
-      var ds=getDatasheet(a.datasheetId); var wIdx=(ds.weapons||[]).findIndex(function(w){return w.type==='Melee';});
-      if(wIdx<0){ logEvent(b,'Aucune arme de mêlée.'); save(); render(); return; }
-      var res = startPlayerAttack(b, atkSel.value, tgtSel.value, wIdx);
+      if(wepSel.value === '-1'){ logEvent(b,'Aucune arme de mêlée.'); save(); render(); return; }
+      var res = startPlayerAttack(b, atkSel.value, tgtSel.value, wepSel.value);
       if (!res.ok) { logEvent(b, res.error); save(); render(); }
     }}));
     box.appendChild(el('p', { className: 'small muted', text: 'La riposte tyranide est résolue automatiquement (jets adversaire). Si une sauvegarde SM est requise, elle sera demandée.' }));
@@ -3900,6 +4264,9 @@
     if (state.battle) {
       if (!Array.isArray(state.battle.terrain)) state.battle.terrain = [];
       if (!state.battle.table || !Number(state.battle.table.w)) state.battle.table = { w: E.TABLE_W, h: E.TABLE_H };
+      // Reprises de sauvegardes : leaders synchronisés et invariants Tyranids non-superposition.
+      normalizeAttachedLeaders(state.battle);
+      repairTyranidSeparation(state.battle);
     }
     document.addEventListener('fullscreenchange', syncMapFullscreen);
     document.addEventListener('fullscreenerror', handleMapFullscreenError);

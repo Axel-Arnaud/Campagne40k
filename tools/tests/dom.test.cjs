@@ -202,6 +202,226 @@ async function main() {
     dom.window.close();
   });
 
+  await test('eligible leader can attach to a bodyguard and shares its position', async () => {
+    const dom = new JSDOM(html, { runScripts: 'dangerously', resources: 'usable', url: 'http://localhost/' });
+    await new Promise((r) => setTimeout(r, 80));
+    const win = dom.window;
+    const doc = win.document;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const boot = win.__BOOT__;
+    const datasheets = boot.rules.datasheets || [];
+    const leaderMapping = (boot.overrides.leaders || []).find((m) => m.leaderId === '000001172');
+    assert(leaderMapping, 'Captain Gravis leader mapping exists in Wahapedia leader data');
+    const leaderDs = datasheets.find((d) => d.id === leaderMapping.leaderId);
+    const bodyguardDs = datasheets.find((d) => d.id === leaderMapping.attachedId);
+    assert(leaderDs && bodyguardDs, 'leader and bodyguard datasheets exist');
+
+    function checkboxFor(name) {
+      const label = Array.from(doc.querySelectorAll('label.choice')).find((l) => l.textContent.includes(name + ' ('));
+      assert(label, 'unit checkbox not found: ' + name);
+      const cb = label.querySelector('input[type="checkbox"]');
+      assert(cb, 'checkbox control not found: ' + name);
+      return cb;
+    }
+
+    clickByText(doc, 'Nouvelle bataille');
+    await sleep(30);
+
+    let leaderCheckbox = checkboxFor(leaderDs.name);
+    if (!leaderCheckbox.checked) { leaderCheckbox.click(); await sleep(20); }
+    let bodyguardCheckbox = checkboxFor(bodyguardDs.name);
+    if (!bodyguardCheckbox.checked) { bodyguardCheckbox.click(); await sleep(20); }
+
+    const attachLabel = Array.from(doc.querySelectorAll('.field-label')).find((l) => l.textContent === 'Leader attaché à…');
+    assert(attachLabel, 'leader attachment selector shown for eligible character');
+    const attachSelect = attachLabel.parentElement.querySelector('select');
+    assert(attachSelect, 'leader attachment select control');
+    assert(Array.from(attachSelect.options).some((o) => o.value === leaderMapping.attachedId), 'eligible bodyguard listed');
+    attachSelect.value = leaderMapping.attachedId;
+    attachSelect.dispatchEvent(new win.Event('change', { bubbles: true }));
+    await sleep(20);
+
+    const pickState = win.__ffhmPickerState && win.__ffhmPickerState.SM ? win.__ffhmPickerState.SM() : {};
+    assert(pickState[leaderMapping.leaderId] && pickState[leaderMapping.leaderId].leaderAttachedTo === leaderMapping.attachedId, 'picker stores leader attachment');
+
+    clickByText(doc, 'Lancer la bataille');
+    await sleep(30);
+
+    const saved = JSON.parse(win.localStorage.getItem('ffh-mind.battle.v5') || '{}');
+    const leader = (saved.units || []).find((u) => u.side === 'SM' && u.datasheetId === leaderMapping.leaderId);
+    const bodyguard = (saved.units || []).find((u) => u.side === 'SM' && u.datasheetId === leaderMapping.attachedId && !u.attachedTo);
+    assert(leader, 'leader unit created');
+    assert(bodyguard, 'bodyguard unit created');
+    assert(leader.attachedTo === bodyguard.id, 'leader attached to selected bodyguard');
+    assert(leader.pos && bodyguard.pos && leader.pos.x === bodyguard.pos.x && leader.pos.y === bodyguard.pos.y, 'leader and bodyguard share position');
+    assert(!doc.querySelector('.marker-unit[data-unit-id="' + leader.id + '"]'), 'attached leader has no separate map marker');
+    const listedNames = Array.from(doc.querySelectorAll('.unit-summary,.unit-name,.small')).map((n) => n.textContent).join('\n');
+    assert(listedNames.includes('Leader'), 'leader shown as attached on bodyguard unit');
+    dom.window.close();
+  });
+
+  await test('wounds hit bodyguard models before attached leader', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', { runScripts: 'dangerously', url: 'http://localhost/' });
+    await new Promise((r) => setTimeout(r, 20));
+    dom.window.__BOOT__ = { rules: { datasheets: [], detachments: [], missions: [], meta: {} }, overrides: { leaders: [] } };
+    const engineSrc = fs.readFileSync(path.join(ROOT, 'src', 'engine.js'), 'utf8');
+    const terrainSrc = fs.readFileSync(path.join(ROOT, 'src', 'terrain.js'), 'utf8');
+    const aiSrc = fs.readFileSync(path.join(ROOT, 'src', 'ai.js'), 'utf8');
+    const campaignSrc = fs.readFileSync(path.join(ROOT, 'src', 'campaign.js'), 'utf8');
+    const appSrc = fs.readFileSync(path.join(ROOT, 'src', 'app.js'), 'utf8')
+      .replace(/\}\)\(\);\s*$/, 'window.__applyDamageWithAttached = applyDamageWithAttached;\n})();');
+    dom.window.eval(engineSrc + '\n' + terrainSrc + '\n' + aiSrc + '\n' + campaignSrc + '\n' + appSrc);
+    const applyDamage = dom.window.__applyDamageWithAttached;
+    assert(typeof applyDamage === 'function', 'internal damage resolver available in isolated test');
+    function unit(id, name, wounds) {
+      return { id, name, side: 'SM', datasheetId: id, woundsRemaining: wounds, woundsPerModel: 1, modelsStart: wounds, modelCount: wounds, status: 'active', pos: { x: 50, y: 50 } };
+    }
+    function battleWith(bodyguardWounds, leaderWounds) {
+      const bodyguard = unit('bodyguard', 'Garde', bodyguardWounds);
+      const leader = unit('leader', 'Capitaine', leaderWounds);
+      leader.attachedTo = bodyguard.id;
+      return { units: [bodyguard, leader], log: [], campaignMission: false };
+    }
+
+    let battle = battleWith(4, 1);
+    assert(applyDamage(battle, battle.units[0], 3, null) === 3, 'three wounds applied');
+    assert(battle.units[0].woundsRemaining === 1, 'bodyguard keeps one wound first');
+    assert(battle.units[1].woundsRemaining === 1, 'leader untouched until bodyguard has no wounds');
+    assert(battle.units[1].attachedTo === 'bodyguard', 'leader remains attached while bodyguard alive');
+
+    battle = battleWith(4, 1);
+    applyDamage(battle, battle.units[0], 4, null);
+    assert(battle.units[0].woundsRemaining === 0 && battle.units[0].status === 'destroyed', 'bodyguard destroyed first');
+    assert(battle.units[1].woundsRemaining === 1, 'leader not hit before bodyguard destruction');
+    assert(!battle.units[1].attachedTo, 'surviving leader separated after bodyguard destruction');
+
+    battle = battleWith(4, 1);
+    applyDamage(battle, battle.units[0], 5, null);
+    assert(battle.units[0].woundsRemaining === 0 && battle.units[1].woundsRemaining === 0, 'overflow wound allocated to leader after bodyguard');
+    assert(battle.units[1].status === 'destroyed', 'leader destroyed only after bodyguard wounds');
+    dom.window.close();
+  });
+
+  await test('movement contours scenery, supports bends, preserves maximum, and Fly ignores terrain', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', { runScripts: 'dangerously', url: 'http://localhost/' });
+    await new Promise((r) => setTimeout(r, 20));
+    dom.window.__BOOT__ = {
+      rules: { datasheets: [
+        { id: 'walker', name: 'Walker', models: [{ M: '12"' }], keywords: [] },
+        { id: 'flyer', name: 'Flyer', models: [{ M: '12"' }], keywords: ['Fly'] }
+      ], detachments: [], missions: [], meta: {} },
+      overrides: { leaders: [] }
+    };
+    const src = (name) => fs.readFileSync(path.join(ROOT, 'src', name), 'utf8');
+    const appSrc = src('app.js').replace(/\}\)\(\);\s*$/, 'window.__state = state; window.__finalizeMove = finalizeMove;\n})();');
+    dom.window.eval(src('engine.js') + '\n' + src('terrain.js') + '\n' + src('ai.js') + '\n' + src('campaign.js') + '\n' + appSrc);
+    const finalizeMove = dom.window.__finalizeMove;
+    const state = dom.window.__state;
+    assert(typeof finalizeMove === 'function' && state, 'movement test internals');
+    const table = { w: 30, h: 30 };
+    const terrain = [{ id: 'wall', type: 'building', cx: 7, cy: 15, w: 4, h: 4, rot: 0 }];
+    function freshUnit(datasheetId) {
+      return { id: 'unit', side: 'SM', datasheetId, name: 'Unit', status: 'active', woundsRemaining: 1, woundsPerModel: 1, modelsStart: 1, pos: { x: 2 / table.w * 100, y: 15 / table.h * 100 }, turn: { moved: false, advanced: false, fellBack: false, shot: false, charged: false, fought: false, action: '', movedInches: 0, advanceRoll: 0, moveHistory: [] } };
+    }
+    function freshBattle(unit) { return { table, terrain, units: [unit], log: [], round: 1, phase: 'player', playerStep: 'move' }; }
+
+    let unit = freshUnit('walker');
+    let battle = freshBattle(unit);
+    state.battle = battle;
+    state.ui.lastMove = null;
+    const destinationAround = { x: 12 / table.w * 100, y: 15 / table.h * 100 };
+    const start = { x: unit.pos.x, y: unit.pos.y };
+    let result = finalizeMove(battle, unit, start, destinationAround, 'move');
+    assert(result.ok, 'unit contours obstacle: ' + (result.error || ''));
+    const history = unit.turn.moveHistory[unit.turn.moveHistory.length - 1];
+    assert(history.dist > 10, 'detour has bends / longer curved route rather than blocked straight line');
+    assert(history.dist <= 12.25, 'detour preserves maximum movement');
+    assert(unit.turn.movedInches === history.dist, 'actual travelled length counts against maximum, not straight-line shortcut');
+
+    // Un trajet multi-segments reste autorisé tant que la distance totale reste <= maximum.
+    unit = freshUnit('walker');
+    battle = freshBattle(unit); battle.terrain = []; state.battle = battle; state.ui.lastMove = null;
+    const original = { x: unit.pos.x, y: unit.pos.y };
+    const firstTarget = { x: original.x + (2 / table.w * 100), y: original.y };
+    result = finalizeMove(battle, unit, original, firstTarget, 'move');
+    assert(result.ok, 'first curve/elbow segment');
+    const mid = { x: unit.pos.x, y: unit.pos.y };
+    const secondTarget = { x: mid.x, y: mid.y + (2 / table.h * 100) };
+    result = finalizeMove(battle, unit, mid, secondTarget, 'move');
+    assert(result.ok, 'second curve/elbow segment');
+    assert(unit.turn.moveHistory.length === 2, 'multiple movement segments stored');
+    assert(Math.abs(unit.turn.movedInches - 4) < 0.05, 'segments share total movement budget');
+    const tooFarTarget = { x: unit.pos.x + ((12 / table.w * 100)), y: unit.pos.y };
+    result = finalizeMove(battle, unit, { x: unit.pos.x, y: unit.pos.y }, tooFarTarget, 'move');
+    assert(!result.ok, 'cannot exceed remaining maximum across segments');
+
+    // Fly ignore le décor infranchissable en chemin, mais ne peut pas terminer dans un obstacle.
+    unit = freshUnit('flyer');
+    battle = freshBattle(unit); state.battle = battle; state.ui.lastMove = null;
+    const acrossObstacle = { x: 12 / table.w * 100, y: 15 / table.h * 100 };
+    result = finalizeMove(battle, unit, { x: unit.pos.x, y: unit.pos.y }, acrossObstacle, 'move');
+    assert(result.ok, 'Fly can move through scenery without needing a detour: ' + (result.error || ''));
+
+    unit = freshUnit('flyer');
+    battle = freshBattle(unit); state.battle = battle; state.ui.lastMove = null;
+    const insideObstacle = { x: 7 / table.w * 100, y: 15 / table.h * 100 };
+    result = finalizeMove(battle, unit, { x: unit.pos.x, y: unit.pos.y }, insideObstacle, 'move');
+    assert(!result.ok, 'Fly cannot end inside blocking scenery');
+    dom.window.close();
+  });
+
+  await test('Tyranid pathfinding contours obstacles, avoids stacking, honors Fly', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', { runScripts: 'dangerously', url: 'http://localhost/' });
+    await new Promise((r) => setTimeout(r, 20));
+    dom.window.__BOOT__ = {
+      rules: { datasheets: [
+        { id: 'walker', name: 'Walker', models: [{ M: '12"' }], keywords: [], composition: '1 model' },
+        { id: 'flyer', name: 'Flyer', models: [{ M: '12"' }], keywords: ['Fly'], composition: '1 model' }
+      ], detachments: [], missions: [], meta: {} },
+      overrides: { leaders: [] }
+    };
+    const src = (name) => fs.readFileSync(path.join(ROOT, 'src', name), 'utf8');
+    const appSrc = src('app.js').replace(/\}\)\(\);\s*$/, 'window.__state=state; window.__aiMoveUnit=aiMoveUnit; window.__unitOverlapsOther=unitOverlapsOther; window.__repairTyranidSeparation=repairTyranidSeparation;\n})();');
+    dom.window.eval(src('engine.js') + '\n' + src('terrain.js') + '\n' + src('ai.js') + '\n' + src('campaign.js') + '\n' + appSrc);
+    const aiMoveUnit = dom.window.__aiMoveUnit;
+    const unitOverlapsOther = dom.window.__unitOverlapsOther;
+    const repairTyranidSeparation = dom.window.__repairTyranidSeparation;
+    const state = dom.window.__state;
+    assert(typeof aiMoveUnit === 'function' && typeof unitOverlapsOther === 'function' && typeof repairTyranidSeparation === 'function' && state, 'Tyranid test internals');
+    const table = { w: 30, h: 30 };
+    const terrain = [{ id: 'wall', type: 'building', cx: 7, cy: 15, w: 4, h: 4, rot: 0 }];
+    function tyr(id, x, y, datasheetId) {
+      return { id, name: id, side: 'TYR', datasheetId: datasheetId || 'walker', woundsRemaining: 1, woundsPerModel: 1, modelsStart: 1, modelCount: 1, status: 'active', pos: { x: x / table.w * 100, y: y / table.h * 100 }, turn: { moved: false, advanced: false, fellBack: false, shot: false, charged: false, fought: false, action: '', movedInches: 0, advanceRoll: 0, moveHistory: [] } };
+    }
+    function runWith(unit, obstacleTerrain) {
+      const battle = { table, terrain: obstacleTerrain, units: [unit], objectives: [{ id: 'obj', name: 'Goal', x: 12 / table.w * 100, y: 15 / table.h * 100 }], log: [], round: 1, phase: 'tyranid' };
+      state.battle = battle;
+      aiMoveUnit(battle, unit, { kind: 'move-objective', objId: 'obj', profile: 'SWARM' });
+      return battle;
+    }
+
+    const blockedUnit = tyr('walker-unit', 2, 15);
+    runWith(blockedUnit, terrain);
+    assert(blockedUnit.pos.x > 2 / table.w * 100, 'blocked unit advances');
+    assert(dom.window.FFHMTerrain.movementBlocked({ x: 2, y: 15 }, { x: 12, y: 15 }, terrain, { flying: false }).blocked, 'obstacle really blocks direct route');
+    const noOverlap = (b, u) => !unitOverlapsOther(u, u.pos, b, (o) => o.side === 'TYR');
+    assert(noOverlap({ units: [blockedUnit] }, blockedUnit), 'no scenery/unit overlap invariant helper');
+
+    const flyUnit = tyr('fly-unit', 2, 15, 'flyer');
+    runWith(flyUnit, terrain);
+    assert(flyUnit.pos.x > 2 / table.w * 100, 'Fly unit advances');
+    assert(!dom.window.FFHMTerrain.movementBlocked({ x: 2, y: 15 }, { x: 12, y: 15 }, terrain, { flying: true }).blocked, 'Fly ignores terrain obstruction');
+    assert(dom.window.FFHMTerrain.movementBlocked({ x: 2, y: 15 }, { x: 12, y: 15 }, terrain, { flying: false }).blocked, 'non-flying remains blocked');
+
+    const a = tyr('a', 10, 10); const b = tyr('b', 10, 10);
+    const separationBattle = { table, terrain: [], units: [a, b], log: [] }; state.battle = separationBattle;
+    assert(unitOverlapsOther(a, a.pos, separationBattle, (o) => o.side === 'TYR'), 'stacked Tyranids detected');
+    repairTyranidSeparation(separationBattle);
+    assert(!unitOverlapsOther(a, a.pos, separationBattle, (o) => o.side === 'TYR'), 'unit A no longer stacked');
+    assert(!unitOverlapsOther(b, b.pos, separationBattle, (o) => o.side === 'TYR'), 'unit B no longer stacked');
+    dom.window.close();
+  });
+
   await test('save and reload battle', async () => {
     const dom = new JSDOM(html, { runScripts: 'dangerously', resources: 'usable', url: 'http://localhost/' });
     await new Promise((r) => setTimeout(r, 80));

@@ -197,8 +197,18 @@
   function pathToward(from, to, table, terrain, opts) {
     var o = opts || {};
     var blocked = Terrain.movementBlocked(from, to, terrain, { flying: o.flying });
-    if (!blocked.blocked) return [];
-    var path = Terrain.findPath(from, to, table, terrain, { flying: o.flying, cell: o.cell || 1 });
+    var extra = o.blockedPoints || [];
+    function extraAt(p) {
+      for (var i = 0; i < extra.length; i += 1) {
+        var e = extra[i];
+        var dx = p.x - (Number(e.x) || 0), dy = p.y - (Number(e.y) || 0);
+        var r = Number(e.r) || 0;
+        if (dx * dx + dy * dy < r * r) return true;
+      }
+      return false;
+    }
+    if (!blocked.blocked && !extraAt(to)) return [];
+    var path = Terrain.findPath(from, to, table, terrain, { flying: o.flying, cell: o.cell || 1, blockedPoints: extra });
     if (!path || !path.length) return [];
     return Terrain.simplifyPath(path);
   }

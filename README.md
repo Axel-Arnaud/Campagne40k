@@ -23,13 +23,28 @@ conserve la progression de campagne.
 - Table choisie : **30×22 / 44×30 / 60×44 pouces**. **Terrain auto** généré seedé selon la mission,
   ajustable à la main, **plan de table imprimable** en pouces.
 - Tour joueur complet : **Mouvement** (normal / Avance D6 / Repli, drag & drop, distance en temps réel,
-  max, annulation unité), **Tir** (portée, Assault, ligne de vue, couvert), **Charge** (2D6 manuel,
-  terrain), **Combat** (riposte auto tyranide), **Battleshock** (2D6 manuel).
+  max, annulation unité), **Tir** (portée, Assault, ligne de vue, couvert ; armes du leader attaché incluses),
+  **Charge** (2D6 manuel, terrain + contournement), **Combat** (riposte auto tyranide ; armes du leader incluses),
+  **Battleshock** (2D6 manuel).
+- **Leaders attachés (11e)** : personnages éligibles selon Wahapedia `Datasheets_leader.csv`
+  (mapping `LEADER`, hors `SUPPORT`, dans `data/overrides.json` `leaders`). Choix du garde du corps
+  autorisé déjà sélectionné, un leader par unité ; garde du corps + leader forment une unité ;
+  déplacement synchronisé ; **blessures : garde du corps d’abord, leader ensuite** ; amélioration/coût
+  du leader conservés. Champs de sauvegarde optionnels `attachedTo` / `leaderRole`, sans changement
+  de version `ffh-mind.battle.v5`.
+- **Déplacement en plusieurs segments** : coudes / trajets courbes en segments successifs ; contournement
+  automatique des obstacles (A* + waypoints + troncature sûre) ; distance réellement parcourue comptée
+  contre le maximum total. **FLY** ignore les obstacles infranchissables en chemin ; la destination
+  finale ne peut pas être dans un obstacle bloquant.
 - **Touts les dés du joueur sont manuels** (touche, blessure, sauvegarde, avance, charge, battleshock) ;
   dés adverses + **sauvegardes Tyranides automatiques** ; IA tyranide déterministe.
 - **IA tyranide par unité** : profils **SWARM / GUN / SYNAPSE / MONSTER / FLYER / SPORE / AMBUSH / SUPPORT**
   (déduits des mots-clés Wahapedia, aucun id de datasheet codé en dur), contournement des obstacles,
   un seul niveau « Normal ». Détachements Tyranides restaurés.
+- **Non-superposition Tyranides** : séparation des bases (`modelPositions` + `modelsOverlap`),
+  placement initial, réserves, mouvements, charges et fallback `repairTyranidSeparation` ;
+  `Fly` ne dispense pas de finir sur une case/modèle libre ; `blockedPoints` enrichit A* ;
+  les unités bloquées testent waypoints détournés puis destination libre proche au lieu d’une ligne droite bloquée.
 - **Zoom / déplacement de la table** : pince à deux doigts, boutons, déplacement au fond, 44 px cibles ; molette retirée.
 - **Verrouiller la carte** : fige pan, zoom et déplacement des unités contre les gestes accidentels ; permet de défiler la page ; non mémorisé. Le drop est au dernier emplacement prévisualisé.
 - **Plein écran** : bouton global dans le header (téléphone inclus) + bouton carte. Utilise le plein écran natif quand le navigateur l’autorise, avec repli plein écran CSS ; le plein écran carte conserve contrôles, proportions et zoom, le plein écran application conserve la navigation et le scroll ; plein écran conservé entre les écrans ; non mémorisé.
@@ -61,7 +76,7 @@ node tools\build.mjs            # rebuild index.html, sw.js, manifest, icônes (
 node tools\refresh.mjs --selftest
 node tools\refresh.mjs           # régénère data/rules.json + rebind overrides (réseau)
 node tools\verify.mjs           # N checks (données, structure, CSP, offline, déterminisme)
-tools\run-dom-tests.cmd         # 14 tests jsdom (jsdom dans %TEMP%\opencode\node_modules)
+tools\run-dom-tests.cmd         # 18 tests jsdom (jsdom dans %TEMP%\opencode\node_modules)
 ```
 
 ## Fichiers générés
