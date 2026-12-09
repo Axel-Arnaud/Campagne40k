@@ -73,6 +73,7 @@ const ALLOWED_FILES = new Set([
   'Datasheets_options.csv',
   'Datasheets_models_cost.csv',
   'Datasheets_unit_composition.csv',
+  'Datasheets_leader.csv',
   'Stratagems.csv',
   'Detachments.csv',
   'Detachment_abilities.csv',
@@ -370,10 +371,32 @@ function buildRules(files, missionsDoc) {
   return rules;
 }
 
-async function rebindOverrides(rules, overridesPath) {
+function extractLeaderAttachments(files, rules) {
+  const datasheets = (rules && rules.datasheets) || [];
+  const ids = new Set(datasheets.map((d) => String(d.id)));
+  const leaderCapable = new Set(datasheets.filter((d) => (d.abilities || []).some((a) => a.name === 'Leader')).map((d) => String(d.id)));
+  const source = files && files.get ? (files.get('Datasheets_leader.csv') || {}) : {};
+  const rows = source.text ? toRecords(source.text) : [];
+  const out = [];
+  const seen = new Set();
+  for (const row of rows) {
+    const leaderId = String(row.leader_id || '').trim();
+    const attachedId = String(row.attached_id || '').trim();
+    if (!leaderId || !attachedId || !ids.has(leaderId) || !ids.has(attachedId)) continue;
+    if (!leaderCapable.has(leaderId)) continue; // LEADER uniquement, pas SUPPORT
+    const key = leaderId + '->' + attachedId;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ leaderId, attachedId });
+  }
+  return out;
+}
+
+async function rebindOverrides(rules, overridesPath, leaders) {
   let cur = { version: 1, sourceHash: '', sourceVersion: '', leaders: [], options: {}, points: {}, capLimits: {} };
   try { cur = JSON.parse(await readFile(overridesPath, 'utf8')); } catch {}
   const next = { ...cur, sourceHash: rules.meta.hashSha256, sourceVersion: rules.meta.sourceVersion };
+  if (leaders !== undefined) next.leaders = leaders;
   await writeFile(overridesPath, JSON.stringify(next, null, 2) + '\n', 'utf8');
 }
 
@@ -384,8 +407,16 @@ async function main() {
     const recs = toRecords(sample);
     if (recs.length !== 1 || recs[0].faction_id !== 'SM') throw new Error('parseCsv/toRecords failed');
     if (allowedNameFromUrl('Datasheets.csv') !== 'Datasheets.csv') throw new Error('allowlist failed');
+    if (allowedNameFromUrl('Datasheets_leader.csv') !== 'Datasheets_leader.csv') throw new Error('leader allowlist failed');
     let bad = false; try { allowedNameFromUrl('https://evil.example.com/Datasheets.csv'); } catch { bad = true; }
     if (!bad) throw new Error('allowlist should reject external host');
+    const leaderSampleFiles = new Map([['Datasheets_leader.csv', { text: 'leader_id|attached_id\n0001|0002\n0003|0004\n0001|0002\n' }]]);
+    const leaderSampleRules = { datasheets: [
+      { id: '0001', abilities: [{ name: 'Leader' }] }, { id: '0002', abilities: [] },
+      { id: '0003', abilities: [{ name: 'Support' }] }, { id: '0004', abilities: [] }
+    ] };
+    const sampleLeaders = extractLeaderAttachments(leaderSampleFiles, leaderSampleRules);
+    if (sampleLeaders.length !== 1 || sampleLeaders[0].leaderId !== '0001' || sampleLeaders[0].attachedId !== '0002') throw new Error('LEADER extraction failed (or SUPPORT included)');
     const missionsDoc = JSON.parse(await readFile(path.join(ROOT, 'data', 'missions.json'), 'utf8'));
     if (!Array.isArray(missionsDoc.missions) || missionsDoc.missions.length !== 6) throw new Error('missions.json: 6 missions attendues');
     if (AI.profileFor({ name: 'Hormagaunts', role: 'Battleline', keywords: ['Tyranids', 'Infantry'], weapons: [{ type: 'Melee' }] }) !== 'SWARM') throw new Error('AI.profileFor(Hormagaunts) != SWARM');
@@ -407,7 +438,7 @@ async function main() {
   }
   const rules = buildRules(files, missionsDoc);
   await writeFile(path.join(ROOT, 'data', 'rules.json'), JSON.stringify(rules, null, 2) + '\n', 'utf8');
-  await rebindOverrides(rules, path.join(ROOT, 'data', 'overrides.json'));
+  await rebindOverrides(rules, path.join(ROOT, 'data', 'overrides.json'), extractLeaderAttachments(files, rules));
   console.log('rules.json: ' + rules.datasheets.length + ' datasheets, ' + rules.detachments.length + ' detachments, factions=' + rules.meta.factions.join(','));
 }
 

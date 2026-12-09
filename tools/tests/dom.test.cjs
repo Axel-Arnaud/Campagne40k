@@ -329,13 +329,14 @@ async function main() {
     let battle = freshBattle(unit);
     state.battle = battle;
     state.ui.lastMove = null;
+    terrain[0].w = 2; terrain[0].h = 2; // scénario détour strictement dans le budget
     const destinationAround = { x: 12 / table.w * 100, y: 15 / table.h * 100 };
     const start = { x: unit.pos.x, y: unit.pos.y };
     let result = finalizeMove(battle, unit, start, destinationAround, 'move');
     assert(result.ok, 'unit contours obstacle: ' + (result.error || ''));
     const history = unit.turn.moveHistory[unit.turn.moveHistory.length - 1];
     assert(history.dist > 10, 'detour has bends / longer curved route rather than blocked straight line');
-    assert(history.dist <= 12.25, 'detour preserves maximum movement');
+    assert(history.dist <= 12, 'detour preserves maximum movement');
     assert(unit.turn.movedInches === history.dist, 'actual travelled length counts against maximum, not straight-line shortcut');
 
     // Un trajet multi-segments reste autorisé tant que la distance totale reste <= maximum.
@@ -421,6 +422,30 @@ async function main() {
     assert(!unitOverlapsOther(b, b.pos, separationBattle, (o) => o.side === 'TYR'), 'unit B no longer stacked');
     dom.window.close();
   });
+
+  await test('rendered bases place attached leader without stacking inside or outside unit', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', { runScripts: 'dangerously', url: 'http://localhost/' });
+    await new Promise((r) => setTimeout(r, 20));
+    dom.window.__BOOT__ = { rules: { datasheets: [], detachments: [], missions: [], meta: {} }, overrides: { leaders: [] } };
+    const src = (name) => fs.readFileSync(path.join(ROOT, 'src', name), 'utf8');
+    const appSrc = src('app.js').replace(/\}\)\(\);\s*$/, 'window.__renderUnitBases=renderUnitBases; window.__modelsOverlap=modelsOverlap;\n})();');
+    dom.window.eval(src('engine.js') + '\n' + src('terrain.js') + '\n' + src('ai.js') + '\n' + src('campaign.js') + '\n' + appSrc);
+    const renderUnitBases = dom.window.__renderUnitBases;
+    const modelsOverlap = dom.window.__modelsOverlap;
+    assert(typeof renderUnitBases === 'function' && typeof modelsOverlap === 'function', 'render test internals');
+    function unit(id, side, attachedTo) { return { id, name: id, side, datasheetId: id, status: 'active', woundsRemaining: 1, woundsPerModel: 1, modelsStart: 1, modelCount: 1, pos: { x: 50, y: 50 }, attachedTo: attachedTo || null }; }
+    const bodyguard = unit('bodyguard', 'SM');
+    const leader = unit('leader', 'SM', 'bodyguard');
+    const svg = docSvg(dom);
+    renderUnitBases({ units: [bodyguard, leader] }, svg, 30, 30, null);
+    const bases = Array.from(svg.querySelectorAll('.unit-base')).map((shape) => ({ cx: Number(shape.getAttribute('cx')), cy: Number(shape.getAttribute('cy')), r: Number(shape.getAttribute('r')) }));
+    assert(bases.length === 2, 'bodyguard + leader bases rendered once each');
+    for (let i = 0; i < bases.length; i += 1) for (let j = i + 1; j < bases.length; j += 1) assert(!modelsOverlap(bases[i], bases[j]), 'rendered bases do not overlap');
+    assert(svg.querySelectorAll('[data-base-for="leader"]').length === 0, 'no separate leader cluster');
+    dom.window.close();
+  });
+
+  function docSvg(dom) { return dom.window.document.createElementNS('http://www.w3.org/2000/svg', 'svg'); }
 
   await test('save and reload battle', async () => {
     const dom = new JSDOM(html, { runScripts: 'dangerously', resources: 'usable', url: 'http://localhost/' });

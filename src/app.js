@@ -357,6 +357,39 @@
     return { dx: 0, dy: -1 };
   }
 
+  /** Bases unité + Leader(s), placement interne sans superposition ; une seule cluster rendu. */
+  function modelPositionsWithAttached(u, battle, tw, th) {
+    var out = modelPositions(u, tw, th);
+    var cx0 = (u.pos.x / 100) * tw, cy0 = (u.pos.y / 100) * th;
+    var originX = cx0, originY = cy0;
+    var leaders = attachedLeadersOf(battle, u.id, false);
+    function reserve(r) {
+      var maxRadius = Math.max(4, originX, originY, tw - originX, th - originY);
+      for (var radius = r + MODEL_GAP_IN; radius <= maxRadius; radius += r + MODEL_GAP_IN) {
+        for (var angle = 0; angle < 360; angle += 30) {
+          var rad = angle * Math.PI / 180;
+          var m = { cx: originX + Math.cos(rad) * radius, cy: originY + Math.sin(rad) * radius, r: r };
+          if (m.cx - r < 0 || m.cy - r < 0 || m.cx + r > tw || m.cy + r > th) continue;
+          if (!out.some(function (other) { return modelsOverlap(other, m); })) { out.push(m); return; }
+        }
+      }
+      // Fallback grille table.
+      for (var x = r; x < tw - r; x += r + MODEL_GAP_IN) {
+        for (var y = r; y < th - r; y += r + MODEL_GAP_IN) {
+          var candidate = { cx: x + r / 2, cy: y + r / 2, r: r };
+          if (!out.some(function (other) { return modelsOverlap(other, candidate); })) { out.push(candidate); return; }
+        }
+      }
+      out.push({ cx: originX, cy: originY, r: r }); // aucune place ; ne masquer jamais le Leader
+    }
+    leaders.forEach(function (leader) {
+      var r = baseRadiusInches(leader);
+      var n = Math.max(1, Math.floor(modelsAlive(leader)) || 1);
+      for (var i = 0; i < n; i += 1) reserve(r);
+    });
+    return out;
+  }
+
   function renderUnitBases(b, svg, tw, th, board) {
     var live = (b.units || []).filter(function (u) { return isAlive(u); });
     var offsets = {};
@@ -369,7 +402,8 @@
     var pxPerInchY = (bh / (th * z)) || 12;
     var iconHalf = 11; // demi .unit-icon (22px)
     var iconGap = 4;
-    live.forEach(function (u) {
+    var renderLive = live.filter(function (u) { return !isAttachedLeader(u); });
+    renderLive.forEach(function (u) {
       var color = BASE_COLOR[u.side] || BASE_COLOR.SM;
       var side = iconSideFor(u, live, tw, th);
       var own = unitFootprint(u, tw, th);
@@ -385,7 +419,7 @@
       var ds = getDatasheet(u.datasheetId);
       var dname = normName(ds ? ds.name : u.name);
       var isKnightErrant = dname === 'knight errant' || (ds && ds.id === '000000856');
-      modelPositions(u, tw, th).forEach(function (m) {
+      modelPositionsWithAttached(u, b, tw, th).forEach(function (m) {
         var shape;
         if (isKnightErrant && m.r) {
           shape = document.createElementNS('http://www.w3.org/2000/svg', 'ellipse');
@@ -683,25 +717,32 @@
     var table = battle.table || { w: TW(), h: TH() };
     var tyr = (battle.units || []).filter(function (u) { return u.side === 'TYR' && isAlive(u) && (!onlyUnitId || u.id === onlyUnitId); });
     function tyrOverlap(u) { return unitOverlapsOther(u, u.pos, battle, function (o) { return o.side === 'TYR'; }); }
+    function tryCandidate(u, candidate) { u.pos = candidate; return !tyrOverlap(u); }
+    var ok = true;
     tyr.forEach(function (u) {
       if (!tyrOverlap(u)) return;
       var original = { x: u.pos.x, y: u.pos.y };
       var maxRadius = Math.max(table.w, table.h) / 2;
-      for (var radius = 0.5; radius <= maxRadius; radius += 0.5) {
-        var found = false;
+      var found = false;
+      for (var radius = 0.5; radius <= maxRadius && !found; radius += 0.5) {
         for (var angle = 0; angle < 360; angle += 30) {
           var rad = angle * Math.PI / 180;
           var candidate = {
             x: E.clamp(original.x + (Math.cos(rad) * radius / table.w) * 100, 2, 98),
             y: E.clamp(original.y + (Math.sin(rad) * radius / table.h) * 100, 2, 98)
           };
-          u.pos = candidate;
-          if (!tyrOverlap(u)) { found = true; break; }
+          if (tryCandidate(u, candidate)) { found = true; break; }
         }
-        if (found) return;
       }
-      u.pos = original; // aucune place trouvée : ne pas aggraver le placement ; le mouvement suivant pourra dégager
+      // Fallback grille exhaustive si les anneaux 30° n’ont pas trouvé de place.
+      for (var gx = 2; gx <= 98 && !found; gx += 1) {
+        for (var gy = 2; gy <= 98 && !found; gy += 1) {
+          if (tryCandidate(u, { x: gx, y: gy })) { found = true; break; }
+        }
+      }
+      if (!found) { u.pos = original; ok = false; }
     });
+    return ok;
   }
 
   function makeSeededRng(seed) {
@@ -1165,7 +1206,7 @@
     if (routeDistance === null) {
       return { ok: false, error: 'Chemin bloqué ou destination infranchissable : aucun contournement valide.' };
     }
-    if (routeDistance > remaining + 0.25) {
+    if (routeDistance > remaining + 0.0001) {
       return { ok: false, error: 'Trop loin sur le chemin détourné (' + routeDistance.toFixed(1) + '" > ' + remaining.toFixed(1) + '" restants).' };
     }
     var landed = T.insideTerrain(toIn, terrainOf());
@@ -1528,13 +1569,7 @@
     if (!E.canCharge(attacker, battle)) return { ok: false, error: 'Charge impossible (déjà chargée, a avancé/reculé, ou engagée).' };
     var d = distInches(attacker, target);
     if (d > E.RULES.chargeMax) return { ok: false, error: 'Trop loin pour charge (' + d.toFixed(1) + '" > ' + E.RULES.chargeMax + '").' };
-    var fromIn = unitInches(attacker);
-    var toIn = unitInches(target);
-    var blockedPath = T.movementBlocked(fromIn, toIn, terrainOf(), { flying: unitIsFlying(attacker), ignoreId: attacker.id });
-    if (blockedPath.blocked) {
-      var bt = T.TYPES[blockedPath.type] || {};
-      return { ok: false, error: 'La charge est bloquée par ' + (bt.label || 'un obstacle') + ' — choisissez une autre cible.' };
-    }
+    // Le contournement est évalué après le jet ; un obstacle en ligne droite ne rejette pas prématurément la charge.
     setPending(battle, { kind: 'charge', stageLabel: 'Jet de Charge (2D6)', attackerId: attacker.id, targetId: target.id, dist: d, count: 2 });
     logEvent(battle, attacker.name + ' déclare une charge sur ' + target.name + ' (distance ' + d.toFixed(1) + '"). Entrez 2D6.');
     save(); render();
@@ -1550,12 +1585,15 @@
     if (attacker && target && total >= Math.ceil(p.dist)) {
       // charge réussie : Fights First en combat, fin à moins de 2" (engagement 11e)
       attacker.turn.charged = true; // Fights First
-      // fin de la charge : à moins de 2" (portée d'engagement 11e)
+      // fin de la charge : à moins de 2" (portée d'engagement 11e), trajet courbe/coudes + contournement
       var stopDist = Math.max(0, p.dist - 1.5);
-      E.moveToward(attacker, target.pos, stopDist, tableOf());
+      var usedCharge = moveChargeToward(attacker, target.pos, Math.min(stopDist, total), battle, unitIsFlying(attacker)) || 0;
       if (distInches(attacker, target) > E.RULES.engagementHorizontal) {
-        E.moveToward(attacker, target.pos, Math.max(0, distInches(attacker, target) - (E.RULES.engagementHorizontal - 0.5)), tableOf());
+        var remainingCharge = Math.max(0, total - usedCharge);
+        var need = Math.max(0, distInches(attacker, target) - (E.RULES.engagementHorizontal - 0.5));
+        if (remainingCharge > 0.001 && need > 0.001) moveChargeToward(attacker, target.pos, Math.min(need, remainingCharge), battle, unitIsFlying(attacker));
       }
+      syncAttachedLeaders(battle, attacker);
       logEvent(battle, attacker.name + ' réussit sa charge (' + total + '" vs ' + p.dist.toFixed(1) + '").');
     } else {
       logEvent(battle, (attacker ? attacker.name : 'Unité') + ' échoue sa charge.');
@@ -1627,6 +1665,7 @@
     var passed = total >= p.ld;
     if (unit) {
       unit.battleshocked = !passed;
+      attachedLeadersOf(battle, unit.id, true).forEach(function (leader) { leader.battleshocked = !passed; });
       logEvent(battle, unit.name + ' : battleshock [' + rolls.join(', ') + '] = ' + total + ' vs Cd ' + p.ld + '+ => ' + (passed ? 'Réussi.' : 'ÉCHOUÉ (Battleshock, OC 0).'));
     }
     clearPending(battle);
@@ -1936,30 +1975,35 @@
   }
 
   /** Le point à une fraction t du segment reste-t-il légal ? */
-  function unitModelsAtPercent(u, pos) {
+  function unitModelsAtPercent(u, pos, tw, th) {
     var candidate = Object.assign({}, u, { pos: { x: pos.x, y: pos.y } });
-    return modelPositions(candidate, TW(), TH());
+    return modelPositions(candidate, tw || TW(), th || TH());
   }
 
   function unitOverlapsOther(unit, pos, battle, otherFilter) {
     if (!unit || !pos || !battle) return false;
-    var ownModels = unitModelsAtPercent(unit, pos);
+    var table = battle.table || { w: TW(), h: TH() };
+    var tw = Number(table.w) > 0 ? Number(table.w) : TW();
+    var th = Number(table.h) > 0 ? Number(table.h) : TH();
+    var ownModels = unitModelsAtPercent(unit, pos, tw, th);
     if (!ownModels.length) return false;
     return (battle.units || []).some(function (o) {
       if (o.id === unit.id || !isAlive(o) || isAttachedLeader(o)) return false;
       if (otherFilter && !otherFilter(o)) return false;
-      var otherModels = modelPositions(o, TW(), TH());
+      var otherModels = modelPositions(o, tw, th);
       return ownModels.some(function (a) { return otherModels.some(function (b) { return modelsOverlap(a, b); }); });
     });
   }
 
   function unitBlockedPoints(unit, battle) {
     var fromClearance = baseRadiusInches(unit);
+    var table = battle.table || { w: TW(), h: TH() };
+    var tw = Number(table.w) > 0 ? Number(table.w) : TW();
+    var th = Number(table.h) > 0 ? Number(table.h) : TH();
     return (battle.units || []).filter(function (o) {
       return o.id !== unit.id && isAlive(o) && !isAttachedLeader(o) && o.side === unit.side;
     }).map(function (o) {
-      var p = unitInches(o);
-      return { x: p.x, y: p.y, r: fromClearance + baseRadiusInches(o) + MODEL_GAP_IN };
+      return { x: o.pos.x / 100 * tw, y: o.pos.y / 100 * th, r: fromClearance + baseRadiusInches(o) + MODEL_GAP_IN };
     });
   }
 
@@ -1984,7 +2028,7 @@
     var from = unitInches(unit);
     var target = { x: targetPos.x / 100 * TW(), y: targetPos.y / 100 * TH() };
     var budget = Math.max(0, Number(inches) || 0);
-    if (budget <= 0.001) return;
+    if (budget <= 0.001) return 0;
     var blockedPoints = unitBlockedPoints(unit, battle);
     var raw = AI.pathToward(from, target, tableOf(), terrainOf(), { flying: flying, blockedPoints: blockedPoints });
     var waypoints = raw.length ? raw.concat([target]) : [target];
@@ -2002,6 +2046,7 @@
       if (t < 1) break;
     }
     var pos = inchesToBoard(cur.x, cur.y); unit.pos = { x: E.clamp(pos.x, 2, 98), y: E.clamp(pos.y, 2, 98) }; syncAttachedLeaders(battle, unit);
+    return used;
   }
 
   function findFreeRouteAround(unit, battle, from, dest, budget, flying) {
@@ -2126,7 +2171,7 @@
       if (t < 1) break;
     }
 
-    var movedTotal = E.distPointsInches(from, cur, tableOf());
+    var movedTotal = used; // distance parcourue le long des waypoints, pas distance nette
     if (movedTotal < 0.05) {
       unit.turn.moved = true;
       unit.turn.action = 'hold';
@@ -2139,6 +2184,13 @@
     if (unit.side === 'TYR' && unitOverlapsOther(unit, unit.pos, battle, function (o) { return o.side === 'TYR'; })) {
       // Sécurité finale : ne jamais valider une superposition ; trouver la place libre la plus proche.
       repairTyranidSeparation(battle, unit.id);
+      if (unitOverlapsOther(unit, unit.pos, battle, function (o) { return o.side === 'TYR'; })) {
+        unit.pos = { x: fromPos.x, y: fromPos.y };
+        syncAttachedLeaders(battle, unit);
+        unit.turn.moved = true; unit.turn.action = 'hold';
+        logEvent(battle, unit.name + ' : aucune place libre, reste en place. [' + prof.name + ']');
+        return;
+      }
     }
     syncAttachedLeaders(battle, unit);
     unit.turn.moved = true;
@@ -2307,9 +2359,11 @@
     if (total >= Math.ceil(d)) {
       unit.turn.charged = true; unit.turn.moved = true; unit.turn.action = 'charge';
       var stopDist = Math.max(0, d - 1.5);
-      moveChargeToward(unit, target.pos, stopDist, battle, unitIsFlying(unit));
+      var usedCharge = moveChargeToward(unit, target.pos, Math.min(stopDist, total), battle, unitIsFlying(unit)) || 0;
       if (distInches(unit, target) > E.RULES.engagementHorizontal) {
-        moveChargeToward(unit, target.pos, Math.max(0, distInches(unit, target) - (E.RULES.engagementHorizontal - 0.5)), battle, unitIsFlying(unit));
+        var remainingCharge = Math.max(0, total - usedCharge);
+        var need = Math.max(0, distInches(unit, target) - (E.RULES.engagementHorizontal - 0.5));
+        if (remainingCharge > 0.001 && need > 0.001) moveChargeToward(unit, target.pos, Math.min(need, remainingCharge), battle, unitIsFlying(unit));
       }
       logEvent(battle, unit.name + ' réussit sa charge.');
     } else {
@@ -2364,7 +2418,7 @@
     var b = state.battle;
     var renderingMap = state.screen === 'battle' && !!b && b.phase !== 'end';
     var appFullscreen = isMapFullscreen();
-    if (b) normalizeAttachedLeaders(b);
+    if (b) { normalizeAttachedLeaders(b); repairTyranidSeparation(b); }
     clear(root);
     root.classList.toggle('app-fullscreen-active', appFullscreen);
     root.classList.toggle('map-fullscreen-active', renderingMap && appFullscreen);
@@ -3706,7 +3760,7 @@
       // Déplacer aussi les socles exacts en direct, pas seulement l'icône.
       var dcxIn = (unit.pos.x / 100) * TW();
       var dcyIn = (unit.pos.y / 100) * TH();
-      var movingBases = [unit].concat(attachedLeadersOf(b2, unit.id, true)).map(function (u) { return u.id; });
+      var movingBases = [unit.id]; // les bases Leader sont rendues dans le cluster du garde du corps
       movingBases.forEach(function (movingId) {
         var svgBase = boardEl.querySelector('svg.board-grid [data-base-for="' + movingId + '"]');
         if (!svgBase) return;
@@ -3976,7 +4030,7 @@
       if (u.turn && u.turn.charged) flags.push('A chargé');
       if (u.turn && u.turn.fought) flags.push('A combattu');
       var attachedLeaders = attachedLeadersOf(b, u.id, true);
-      if (attachedLeaders.length) flags.push('Leader : ' + attachedLeaders.map(function (leader) { return leader.name + (isAlive(leader) ? '' : ' (détruit)'); }).join(', '));
+      if (attachedLeaders.length) flags.push('Leader : ' + attachedLeaders.map(function (leader) { return leader.name + ' · ' + (leader.woundsRemaining || 0) + '/' + ((leader.modelsStart || 0) * (leader.woundsPerModel || 0)) + ' PV' + (isAlive(leader) ? '' : ' (détruit)'); }).join(', '));
       if (u.enhancement) flags.push('Amél: ' + u.enhancement.name);
       var displayName = (u.side === 'SM' ? '[SM] ' : '[TYR] ') + u.name + (!alive ? ' (DÉTRUITE)' : '');
       var entry = el('details', { className: 'unit-entry' });
