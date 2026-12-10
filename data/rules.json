@@ -9,8 +9,8 @@
     "license": "Wahapedia snapshot; see PROVENANCE. Offline.",
     "attribution": "Données Wahapedia (wh40k11ed). Règles officielles 11e. Flame Bearers = proxys du chapitre.",
     "generatedAt": "1970-01-01T00:00:00.000Z",
-    "hashSha256": "0591f7bf176fa3c0d8b35ed5ca49e545d581b9e624b38cf98ffe2ca8f2902375",
-    "countedFiles": 16,
+    "hashSha256": "0355b364e9a99156ae65a1e8eb5caa4b05f7bf912d82fddc4310335c78cad694",
+    "countedFiles": 17,
     "factions": [
       "SM",
       "TYR",
@@ -33,6 +33,10 @@
     "Datasheets_keywords.csv": {
       "sha256": "b1afc21a2a3a715e013b067a87eb0ef70650721e43df78986ed7dca4653899e0",
       "bytes": 362438
+    },
+    "Datasheets_leader.csv": {
+      "sha256": "fdeae08d16064cc48afcfbe67c51b9ffb280b79298a278cfb3437e3ec5c71416",
+      "bytes": 27527
     },
     "Datasheets_models.csv": {
       "sha256": "658751b37f052e33497802d4152186e4e6dc439fe1e721639756ef5ca25e110e",
@@ -6977,10 +6981,6 @@
         {
           "models": "1 model",
           "cost": 415
-        },
-        {
-          "models": "per Rapid-fire battle cannon",
-          "cost": 15
         }
       ],
       "models": [
@@ -10162,14 +10162,6 @@
         {
           "models": "1 model",
           "cost": 45
-        },
-        {
-          "models": "1 model",
-          "cost": 45
-        },
-        {
-          "models": "1 model",
-          "cost": 45
         }
       ],
       "models": [
@@ -10393,14 +10385,6 @@
         {
           "models": "1 model",
           "cost": 70
-        },
-        {
-          "models": "1 model",
-          "cost": 70
-        },
-        {
-          "models": "1 model",
-          "cost": 70
         }
       ],
       "models": [
@@ -10496,14 +10480,6 @@
       "roleLabel": "Infantry Character",
       "points": 90,
       "costOptions": [
-        {
-          "models": "1 model",
-          "cost": 90
-        },
-        {
-          "models": "1 model",
-          "cost": 90
-        },
         {
           "models": "1 model",
           "cost": 90
@@ -10680,14 +10656,6 @@
       "roleLabel": "Infantry Character",
       "points": 60,
       "costOptions": [
-        {
-          "models": "1 model",
-          "cost": 60
-        },
-        {
-          "models": "1 model",
-          "cost": 60
-        },
         {
           "models": "1 model",
           "cost": 60
@@ -11063,35 +11031,7 @@
         },
         {
           "models": "1 model",
-          "cost": 170
-        },
-        {
-          "models": "1 model",
           "cost": 190
-        },
-        {
-          "models": "1 model",
-          "cost": 190
-        },
-        {
-          "models": "per Macro Plasma Incinerator",
-          "cost": 10
-        },
-        {
-          "models": "per Macro Plasma Incinerator",
-          "cost": 10
-        },
-        {
-          "models": "1 model",
-          "cost": 170
-        },
-        {
-          "models": "1 model",
-          "cost": 190
-        },
-        {
-          "models": "per Macro Plasma Incinerator",
-          "cost": 10
         }
       ],
       "models": [
@@ -11309,38 +11249,6 @@
           "cost": 100
         },
         {
-          "models": "3 models",
-          "cost": 100
-        },
-        {
-          "models": "6 models",
-          "cost": 215
-        },
-        {
-          "models": "6 models",
-          "cost": 215
-        },
-        {
-          "models": "3 models",
-          "cost": 130
-        },
-        {
-          "models": "3 models",
-          "cost": 130
-        },
-        {
-          "models": "6 models",
-          "cost": 245
-        },
-        {
-          "models": "6 models",
-          "cost": 245
-        },
-        {
-          "models": "3 models",
-          "cost": 100
-        },
-        {
           "models": "6 models",
           "cost": 215
         },
@@ -11456,38 +11364,6 @@
       "roleLabel": "Infantry",
       "points": 100,
       "costOptions": [
-        {
-          "models": "3 models",
-          "cost": 100
-        },
-        {
-          "models": "3 models",
-          "cost": 100
-        },
-        {
-          "models": "6 models",
-          "cost": 200
-        },
-        {
-          "models": "6 models",
-          "cost": 200
-        },
-        {
-          "models": "3 models",
-          "cost": 120
-        },
-        {
-          "models": "3 models",
-          "cost": 120
-        },
-        {
-          "models": "6 models",
-          "cost": 220
-        },
-        {
-          "models": "6 models",
-          "cost": 220
-        },
         {
           "models": "3 models",
           "cost": 100
@@ -11653,22 +11529,6 @@
       "roleLabel": "Battleline",
       "points": 85,
       "costOptions": [
-        {
-          "models": "5 models",
-          "cost": 85
-        },
-        {
-          "models": "5 models",
-          "cost": 85
-        },
-        {
-          "models": "10 models",
-          "cost": 170
-        },
-        {
-          "models": "10 models",
-          "cost": 170
-        },
         {
           "models": "5 models",
           "cost": 85
@@ -11861,14 +11721,6 @@
       "roleLabel": "Infantry Character",
       "points": 50,
       "costOptions": [
-        {
-          "models": "1 model",
-          "cost": 50
-        },
-        {
-          "models": "1 model",
-          "cost": 50
-        },
         {
           "models": "1 model",
           "cost": 50
@@ -12258,14 +12110,6 @@
         {
           "models": "1 model",
           "cost": 90
-        },
-        {
-          "models": "1 model",
-          "cost": 90
-        },
-        {
-          "models": "1 model",
-          "cost": 90
         }
       ],
       "models": [
@@ -12555,14 +12399,6 @@
         {
           "models": "1 model",
           "cost": 60
-        },
-        {
-          "models": "1 model",
-          "cost": 60
-        },
-        {
-          "models": "1 model",
-          "cost": 60
         }
       ],
       "models": [
@@ -12649,38 +12485,6 @@
       "roleLabel": "Infantry",
       "points": 90,
       "costOptions": [
-        {
-          "models": "3 models",
-          "cost": 90
-        },
-        {
-          "models": "3 models",
-          "cost": 90
-        },
-        {
-          "models": "6 models",
-          "cost": 180
-        },
-        {
-          "models": "6 models",
-          "cost": 180
-        },
-        {
-          "models": "3 models",
-          "cost": 110
-        },
-        {
-          "models": "3 models",
-          "cost": 110
-        },
-        {
-          "models": "6 models",
-          "cost": 200
-        },
-        {
-          "models": "6 models",
-          "cost": 200
-        },
         {
           "models": "3 models",
           "cost": 90
@@ -18640,14 +18444,6 @@
         {
           "models": "1 model",
           "cost": 180
-        },
-        {
-          "models": "per Acid spray",
-          "cost": 10
-        },
-        {
-          "models": "per Rupture cannon",
-          "cost": 20
         }
       ],
       "models": [

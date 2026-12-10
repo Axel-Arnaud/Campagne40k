@@ -266,13 +266,15 @@ function buildRules(files, missionsDoc) {
   }
 
   const datasheets = datasheetsRaw.map((r) => {
-    const costs = (costsBySheet.get(r.id) || []).map((c) => ({
+    const costs = uniqueBy((costsBySheet.get(r.id) || []).map((c) => ({
       models: String(c.description || c.models || ''),
       cost: Number(c.cost)
     })).filter((c) => Number.isFinite(c.cost))
       .filter((c) => c.models.trim() !== '')
       .filter((c) => !/^YOUR\b/i.test(c.models))
-      .filter((c) => !/^WARGEAR OPTIONS\b/i.test(c.models));
+      .filter((c) => !/^WARGEAR OPTIONS\b/i.test(c.models))
+      .filter((c) => !/^PER\b/i.test(c.models.trim())), // surcoûts d'armement, pas option de taille d'unité
+      (c) => c.models.trim().replace(/\s+/g, ' ').toLowerCase() + '|' + c.cost);
     const points = costs.length ? costs[0].cost : 0;
     const models = (modelsBySheet.get(r.id) || []).map((m) => ({
       name: m.name, M: m.M, T: m.T, SV: m.Sv || m.SV || '5+', W: m.W, LD: m.Ld || m.LD || '7+', OC: m.OC, INV: normInv(m.inv_sv || m.Inv || m.INV || m.inv) || null

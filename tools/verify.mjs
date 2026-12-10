@@ -83,6 +83,17 @@ ${app}`;
   ok('meta.hashSha256 format', /^[0-9a-f]{64}$/.test(rules.meta.hashSha256));
   ok('payload hash match', payloadHash(rules) === rules.meta.hashSha256,
     `${payloadHash(rules)} != ${rules.meta.hashSha256}`);
+  ok('cost options unique without per add-ons', (rules.datasheets || []).every((ds) => {
+    const seen = new Set();
+    return (ds.costOptions || []).every((option) => {
+      const models = String(option.models || '').trim();
+      if (/^PER\b/i.test(models)) return false;
+      const key = models.replace(/\s+/g, ' ').toLowerCase() + '|' + Number(option.cost);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }));
   ok('sourceVersion present', typeof rules.meta.sourceVersion === 'string' && rules.meta.sourceVersion.length > 0);
   ok('missions present', Array.isArray(rules.missions) && rules.missions.length >= 1);
   ok('mission 1 exists', (rules.missions || []).some((m) => m.id === 'm1'));
