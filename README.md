@@ -46,7 +46,7 @@ conserve la progression de campagne.
   `Fly` ne dispense pas de finir sur une case/modèle libre ; `blockedPoints` enrichit A* ;
   les unités bloquées testent waypoints détournés puis destination libre proche au lieu d’une ligne droite bloquée.
 - **Zoom / déplacement de la table** : pince à deux doigts, boutons, déplacement au fond, 44 px cibles ; molette retirée.
-- **Verrouiller la carte** : fige pan, zoom et déplacement des unités contre les gestes accidentels ; permet de défiler la page ; non mémorisé. Le drop est au dernier emplacement prévisualisé.
+- **Verrouiller la carte** : bloque le pan, le zoom et le déplacement de la carte elle-même ; les unités restent sélectionnables et déplaçables ; permet de défiler la page ; non mémorisé. Le drop est au dernier emplacement prévisualisé.
 - **Plein écran** : bouton global dans le header (téléphone inclus) + bouton carte. Utilise le plein écran natif quand le navigateur l’autorise, avec repli plein écran CSS ; le plein écran carte conserve contrôles, proportions et zoom, le plein écran application conserve la navigation et le scroll ; plein écran conservé entre les écrans ; non mémorisé.
 - Builder : détachements multiples (SM + Tyranides + Imperial Knights), améliorations, stratagèmes,
   options d'armes, **budget de points réglable** (500/1000/1500/2000 + variantes), initiative.
@@ -76,7 +76,7 @@ node tools\build.mjs            # rebuild index.html, sw.js, manifest, icônes (
 node tools\refresh.mjs --selftest
 node tools\refresh.mjs           # régénère data/rules.json + rebind overrides (réseau)
 node tools\verify.mjs           # N checks (données, structure, CSP, offline, déterminisme)
-tools\run-dom-tests.cmd         # 19 tests jsdom (jsdom dans %TEMP%\opencode\node_modules)
+tools\run-dom-tests.cmd         # 21 tests jsdom (jsdom dans %TEMP%\opencode\node_modules)
 ```
 
 ## Fichiers générés

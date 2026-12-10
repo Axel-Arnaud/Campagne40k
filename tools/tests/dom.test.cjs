@@ -496,7 +496,77 @@ async function main() {
     dom.window.close();
   });
 
-  await test('map lock freezes map controls without persistence', async () => {
+  await test('map lock still permits dragging units', async () => {
+    const dom = await newDeployDom(html);
+    const win = dom.window;
+    const doc = win.document;
+    const originalGetRect = win.HTMLElement.prototype.getBoundingClientRect;
+    win.HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.id === 'game-board') return { x: 0, y: 0, left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100, toJSON() { return {}; } };
+      return originalGetRect.call(this);
+    };
+    try {
+      clickByText(doc, 'Verrouiller la carte');
+      const mark = doc.querySelector('.marker-unit.draggable');
+      assert(mark, 'draggable unit while map locked');
+      const unitId = mark.dataset.unitId;
+      const readUnit = () => {
+        const saved = JSON.parse(win.localStorage.getItem('ffh-mind.battle.v5') || '{}');
+        return (saved.units || []).find((u) => u.id === unitId);
+      };
+      const originalPos = { ...(readUnit() ? readUnit().pos : { x: 0, y: 0 }) };
+      const currentX = parseFloat(mark.style.left) || originalPos.x;
+      const currentY = parseFloat(mark.style.top) || originalPos.y;
+      firePointer(win, mark, 'pointerdown', currentX, currentY);
+      firePointer(win, win, 'pointermove', currentX + 8, currentY);
+      firePointer(win, win, 'pointerup', currentX + 8, currentY);
+      const movedPos = readUnit() ? readUnit().pos : originalPos;
+      assert(movedPos.x !== originalPos.x || movedPos.y !== originalPos.y, 'unit moved while map locked');
+    } finally {
+      win.HTMLElement.prototype.getBoundingClientRect = originalGetRect;
+      dom.window.close();
+    }
+  });
+
+  await test('view scroll is preserved when selecting units', async () => {
+    const dom = new JSDOM(html, { runScripts: 'dangerously', resources: 'usable', url: 'http://localhost/' });
+    const win = dom.window;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    await sleep(80);
+    const doc = win.document;
+    clickByText(doc, 'Nouvelle bataille');
+    await sleep(30);
+
+    let scrollToCall = null;
+    win.scrollTo = (x, y) => { scrollToCall = [x, y]; };
+    for (const [name, value] of [['pageXOffset', 0], ['pageYOffset', 240], ['scrollX', 0], ['scrollY', 240]]) {
+      Object.defineProperty(win, name, { value, configurable: true });
+    }
+
+    const unitCheckbox = doc.querySelector('.choice-block input[type="checkbox"]');
+    assert(unitCheckbox, 'unit checkbox in roster');
+    unitCheckbox.checked = true;
+    unitCheckbox.dispatchEvent(new win.Event('change', { bubbles: true }));
+    assert(scrollToCall, 'scroll restored after roster rebuild');
+    assert(scrollToCall[0] === 0 && scrollToCall[1] === 240, 'roster selection keeps scroll position');
+
+    const domBattle = await newDeployDom(html);
+    const battleDoc = domBattle.window.document;
+    let battleScrollToCall = null;
+    domBattle.window.scrollTo = (x, y) => { battleScrollToCall = [x, y]; };
+    for (const [name, value] of [['pageXOffset', 0], ['pageYOffset', 240], ['scrollX', 0], ['scrollY', 240]]) {
+      Object.defineProperty(domBattle.window, name, { value, configurable: true });
+    }
+    const detailsBtn = Array.from(battleDoc.querySelectorAll('button')).find((b) => b.textContent.includes('Détails'));
+    assert(detailsBtn, 'unit details button');
+    detailsBtn.click();
+    assert(battleScrollToCall, 'scroll restored after full render');
+    assert(battleScrollToCall[0] === 0 && battleScrollToCall[1] === 240, 'unit details keeps scroll position');
+    dom.window.close();
+    domBattle.window.close();
+  });
+
+  await test('map lock blocks map movement without blocking unit interaction', async () => {
     const dom = await newDeployDom(html);
     const doc = dom.window.document;
     assert(Array.from(doc.querySelectorAll('.marker-unit.draggable')).length > 0, 'draggable units before lock');
@@ -504,7 +574,7 @@ async function main() {
     const viewport = doc.querySelector('#board-viewport');
     assert(viewport, 'board viewport');
     assert(viewport.classList.contains('map-locked'), 'locked class');
-    assert(Array.from(doc.querySelectorAll('.marker-unit.draggable')).length === 0, 'no draggable units while locked');
+    assert(Array.from(doc.querySelectorAll('.marker-unit.draggable')).length > 0, 'draggable units while map locked');
     const lockBtn = Array.from(doc.querySelectorAll('button')).find((b) => b.textContent.includes('Déverrouiller la carte'));
     assert(lockBtn, 'unlock button');
     assert(lockBtn.getAttribute('aria-pressed') === 'true', 'aria-pressed true');
@@ -514,11 +584,18 @@ async function main() {
     assert(zoomIn && zoomIn.disabled, 'zoom in disabled');
     assert(zoomOut && zoomOut.disabled, 'zoom out disabled');
     assert(recenter && recenter.disabled, 'recenter disabled');
+
+    const marker = doc.querySelector('.marker-unit');
+    assert(marker, 'unit marker while locked');
+    const unitId = marker.dataset.unitId;
+    marker.click();
+    const selected = Array.from(doc.querySelectorAll('.marker-unit.selected-marker')).find((m) => m.dataset.unitId === unitId);
+    assert(selected, 'unit selection while map locked');
+
     const uiRaw = dom.window.localStorage.getItem('ffh-mind.ui.v1') || '{}';
     assert(!Object.prototype.hasOwnProperty.call(JSON.parse(uiRaw), 'mapLocked'), 'mapLocked not persisted');
     clickByText(doc, 'Déverrouiller la carte');
     assert(!doc.querySelector('#board-viewport').classList.contains('map-locked'), 'unlocked class removed');
-    assert(Array.from(doc.querySelectorAll('.marker-unit.draggable')).length > 0, 'draggable units restored');
     dom.window.close();
   });
 

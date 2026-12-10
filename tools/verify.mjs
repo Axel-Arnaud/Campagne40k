@@ -161,7 +161,7 @@ ${app}`;
   ok('click/drag move present', app.includes('boardPosFromEvent') && (app.includes('finalizeMove') || app.includes('doMoveUnit')));
   ok('WYSIWYG drag drop uses previewed position', app.includes('var pos = { x: unit.pos.x, y: unit.pos.y };'));
   ok('map movement lock present', app.includes('mapLocked') && app.includes('Verrouiller la carte') && app.includes('Déverrouiller la carte') && app.includes('toggleMapLocked'));
-  ok('map lock disables drag zoom and pan', app.includes('if (state.ui.mapLocked || state.ui.drag) return;') && app.includes('function zoomBy(factor) {\n    if (state.ui.mapLocked) return;') && app.includes('if (state.ui.mapLocked || !pan) return;'));
+  ok('map lock disables map movement only', app.includes('if (state.ui.drag) return;') && !app.includes('if (state.ui.mapLocked || state.ui.drag) return;') && app.includes('function zoomBy(factor) {\n    if (state.ui.mapLocked) return;') && app.includes('if (state.ui.mapLocked || !pan) return;') && !app.includes("if (!state.ui.mapLocked && (state.ui.drag || state.ui._pendingDrag))"));
   ok('map lock allows page scrolling', styles.includes('.board-viewport.map-locked') && styles.includes('touch-action: pan-y'));
   ok('charge roll present', (app.includes('startPlayerCharge') || app.includes('doPlayerCharge')) && app.includes('2D6'));
   ok('fight present', (app.includes('startPlayerAttack') || app.includes('doPlayerFight')) && app.includes('fight'));

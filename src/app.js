@@ -15,6 +15,7 @@
   var SAVE_VERSION = 5;
   var SNAP = 0.5; // inches
   var _activeDragListeners = null;
+  var _pendingScrollKey = null;
 
   var state = {
     screen: 'home',
@@ -918,7 +919,6 @@
     var unit = b.units.find(function (u) { return u.id === drag.unitId; });
     if (!unit) { state.ui.drag = null; render(); return; }
 
-    if (state.ui.mapLocked) { abortDrag(); render(); return; }
     state.ui.drag = null;
 
     // Drop WYSIWYG : le relâchement conserve la dernière position prévisualisée.
@@ -964,7 +964,7 @@
 
   function handleBoardClick(evt, boardEl) {
     var b = state.battle;
-    if (!b || state.ui.mapLocked) return;
+    if (!b) return;
     var rawEventPos = boardPosFromEvent(evt, boardEl);
     if (!rawEventPos) return;
     var pos = snapPos(rawEventPos);
@@ -1028,9 +1028,7 @@
   }
 
   function toggleMapLocked() {
-    var locked = !state.ui.mapLocked;
-    if (locked) abortDrag();
-    state.ui.mapLocked = locked;
+    state.ui.mapLocked = !state.ui.mapLocked;
     render();
   }
 
@@ -2413,11 +2411,49 @@
 
   /* ---------- rendering ---------- */
 
+  function readScrollPosition() {
+    var docEl = document.documentElement;
+    var body = document.body;
+    var root = document.getElementById('app');
+    var scrollingEl = document.scrollingElement || docEl;
+    var x = window.pageXOffset;
+    var y = window.pageYOffset;
+    if (!isFinite(x)) x = window.scrollX;
+    if (!isFinite(y)) y = window.scrollY;
+    if (!isFinite(x)) x = scrollingEl ? scrollingEl.scrollLeft : 0;
+    if (!isFinite(y)) y = scrollingEl ? scrollingEl.scrollTop : 0;
+    if (!isFinite(x)) x = body ? body.scrollLeft : 0;
+    if (!isFinite(y)) y = body ? body.scrollTop : 0;
+    return {
+      x: x || 0,
+      y: y || 0,
+      rootX: root ? root.scrollLeft || 0 : 0, // plein écran app : scroll porté par #app
+      rootY: root ? root.scrollTop || 0 : 0
+    };
+  }
+
+  function restoreScrollPosition(pos) {
+    if (!pos) return;
+    var x = Number(pos.x) || 0;
+    var y = Number(pos.y) || 0;
+    var rootX = Number(pos.rootX) || 0;
+    var rootY = Number(pos.rootY) || 0;
+    var root = document.getElementById('app');
+    if (!x && !y && !rootX && !rootY) return; // rien à restaurer ; déjà en haut à gauche
+    if (root && (rootX || rootY)) { root.scrollLeft = rootX; root.scrollTop = rootY; }
+    if (x || y) { if (window.scrollTo) { try { window.scrollTo(x, y); } catch (e) {} } }
+  }
+
   function render() {
     var root = document.getElementById('app');
     var b = state.battle;
     var renderingMap = state.screen === 'battle' && !!b && b.phase !== 'end';
     var appFullscreen = isMapFullscreen();
+    var renderingPending = renderingMap && !!b.pending;
+    if (!renderingPending) _pendingScrollKey = null;
+    var scrollPos = readScrollPosition();
+    var rootScrollLeft = root.scrollLeft || 0;
+    var rootScrollTop = root.scrollTop || 0; // plein écran app : scroll porté par #app
     if (b) { normalizeAttachedLeaders(b); repairTyranidSeparation(b); }
     clear(root);
     root.classList.toggle('app-fullscreen-active', appFullscreen);
@@ -2431,6 +2467,9 @@
     else renderHome(main);
     root.appendChild(main);
     root.appendChild(renderFooter());
+    root.scrollLeft = rootScrollLeft;
+    root.scrollTop = rootScrollTop;
+    restoreScrollPosition(scrollPos); // sélections / re-rendus : ne pas renvoyer la vue en haut
   }
 
   function renderHeader() {
@@ -2878,6 +2917,7 @@
       summary.textContent = size.name + ' · ' + used + ' DP sélectionnés / maximum ' + maxText + ' · ' + ids.length + ' détachement(s)' + (invalid ? ' — ' + invalid : '');
     }
     function renderDets() {
+      var scrollPos = readScrollPosition();
       clear(list);
       if (side === 'SM') {
         renderDetachmentGroup('Dark Angels', dets.filter(isDarkAngelsDetachment), 'faction-dark-angels');
@@ -2887,12 +2927,18 @@
       }
       if (!dets.length) list.appendChild(el('div', { className: 'small muted', text: 'Aucun détachement.' }));
       renderSummary();
+      restoreScrollPosition(scrollPos);
     }
     var details = el('div', { className: 'small muted' });
     function renderDetails() {
+      var scrollPos = readScrollPosition();
       clear(details);
       var picked = dets.filter(function (d) { return selected[d.id]; });
-      if (!picked.length) { details.appendChild(el('div', { className: 'small muted', text: 'Aucun détachement sélectionné.' })); return; }
+      if (!picked.length) {
+        details.appendChild(el('div', { className: 'small muted', text: 'Aucun détachement sélectionné.' }));
+        restoreScrollPosition(scrollPos);
+        return;
+      }
       picked.forEach(function (det) {
         details.appendChild(el('div', { className: 'field-label', text: det.name }));
         (det.rules || []).forEach(function (r) { details.appendChild(el('div', { className: 'small', text: 'Règle: ' + r.name + ' — ' + (r.text||'') })); });
@@ -2902,6 +2948,7 @@
         });
         if ((det.stratagems||[]).length > 8) details.appendChild(el('div', { className: 'small muted', text: '… ' + ((det.stratagems||[]).length - 8) + ' autres stratagèmes (voir Wahapedia).' }));
       });
+      restoreScrollPosition(scrollPos);
     }
     if (!window.__ffhmDets) window.__ffhmDets = {};
     window.__ffhmDets[side] = pickedIds;
@@ -2983,6 +3030,7 @@
       return (Number(c.cost)||0) + enhCost;
     }
     function renderList() {
+      var scrollPos = readScrollPosition();
       clear(list);
       // Nettoyage des rattachements leader invalides ou déjà revendiqués.
       Object.keys(selected).forEach(function (leaderId) {
@@ -3111,6 +3159,7 @@
       var enhancementError = enhancementSelectionError(side, enhancementCount);
       var enhSummary = el('div', { className: 'small ' + (enhancementError ? 'error' : 'muted') + ' enhancement-summary', text: 'Améliorations : ' + enhancementCount + ' / ' + enhancementLimit() + (enhancementError ? ' — ' + enhancementError : '') });
       list.appendChild(enhSummary);
+      restoreScrollPosition(scrollPos); // rebuild interne : garder la position de lecture
     }
     filter.addEventListener('input', renderList);
     renderList();
@@ -3434,7 +3483,7 @@
     zoomRow.appendChild(el('span', { className: 'small muted', text: '×' + (state.ui.zoom || 1).toFixed(2) }));
     var lockMapBtn = btn(state.ui.mapLocked ? '🔓 Déverrouiller la carte' : '🔒 Verrouiller la carte', {
       className: 'small-btn map-lock-btn',
-      title: 'Figer la carte et les unités pour éviter les gestes accidentels ; laisser la page défilable',
+      title: 'Bloquer le déplacement de la carte sans bloquer les unités ; laisser la page défilable',
       ariaLabel: 'Verrouiller ou déverrouiller les mouvements de la carte',
       onClick: function () { toggleMapLocked(); }
     });
@@ -3626,7 +3675,7 @@
       if (!isAlive(u)) return;
       if (isAttachedLeader(u)) return; // leader intégré au marqueur de la garde du corps
       var cls = 'marker marker-unit ' + (u.side === 'SM' ? 'marker-sm' : 'marker-tyr');
-      var canDrag = !state.ui.mapLocked && ((b.phase === 'deploy' && u.side === 'SM') || (b.phase === 'player' && b.playerStep === 'move' && u.side === 'SM' && !u.turn.fellBack && !u.turn.charged && !b.pending && (function(){ var baseM=getMove(u); var modeNow=state.ui.moveMode||'move'; var maxT=baseM; if(modeNow==='advance'){ var adv=(u.turn&&(u.turn._advanceRoll||u.turn.advanceRoll))||0; if(!adv) return true; maxT=baseM+adv; } return (maxT - ((u.turn&&u.turn.movedInches)||0)) > 0.05; })()));
+      var canDrag = ((b.phase === 'deploy' && u.side === 'SM') || (b.phase === 'player' && b.playerStep === 'move' && u.side === 'SM' && !u.turn.fellBack && !u.turn.charged && !b.pending && (function(){ var baseM=getMove(u); var modeNow=state.ui.moveMode||'move'; var maxT=baseM; if(modeNow==='advance'){ var adv=(u.turn&&(u.turn._advanceRoll||u.turn.advanceRoll))||0; if(!adv) return true; maxT=baseM+adv; } return (maxT - ((u.turn&&u.turn.movedInches)||0)) > 0.05; })()));
       if (canDrag) cls += ' draggable';
       if (state.ui.selectedUnitId === u.id) cls += ' selected-marker';
       var mark = el('div', { className: cls });
@@ -3639,7 +3688,7 @@
       mark.appendChild(renderUnitIcon(u, iconOff.dx, iconOff.dy));
 
       var begin = function (evt, pointerId) {
-        if (state.ui.mapLocked || state.ui.drag) return;
+        if (state.ui.drag) return;
         if (!evt || !isFinite(evt.clientX) || !isFinite(evt.clientY)) return;
         state.ui.selectedUnitId = u.id;
         state.ui.moveUnitId = u.id;
@@ -3712,7 +3761,6 @@
 
     // pointer handlers (window-level for reliability)
     function onDragMove(evt) {
-      if (state.ui.mapLocked) return;
       if (!evt || !isFinite(evt.clientX) || !isFinite(evt.clientY)) return;
       var pending = state.ui._pendingDrag;
       var drag = state.ui.drag;
@@ -3844,7 +3892,7 @@
       document.addEventListener('mousemove', listeners.move);
       document.addEventListener('mouseup', listeners.up);
     }
-    if (!state.ui.mapLocked && (state.ui.drag || state.ui._pendingDrag)) {
+    if (state.ui.drag || state.ui._pendingDrag) {
       bindDragListeners();
     }
 
@@ -3986,15 +4034,20 @@
     row.appendChild(btn('Valider les dés', { className: 'primary', onClick: function () { state.ui.pendingInput = input.value; submitPendingRoll(); } }));
     box.appendChild(row);
     box.appendChild(el('p', { className: 'small muted', text: 'Les jets du joueur sont manuels. Entrez les résultats obtenus sur la table.' }));
-    // Centre la vue sur le champ de saisie et focus (sans défiler après focus).
-    setTimeout(function () {
-      var card = document.querySelector('.pending-card');
-      if (!card) return;
-      if (typeof card.getClientRects === 'function' && !card.getClientRects().length) return;
-      if (typeof card.scrollIntoView === 'function') card.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
-      var inp = card.querySelector('input');
-      if (inp && typeof inp.focus === 'function') { try { inp.focus({ preventScroll: true }); } catch (e) { inp.focus(); } }
-    }, 0);
+    var scrollKey = [p.kind, p.stageLabel, p.count, p.unitId, p.weaponName].join('|');
+    var shouldScroll = _pendingScrollKey !== scrollKey;
+    _pendingScrollKey = scrollKey;
+    // Centre la vue sur le champ de saisie et focus seulement à l'ouverture / changement de jet, pas à toute sélection.
+    if (shouldScroll) {
+      setTimeout(function () {
+        var card = document.querySelector('.pending-card');
+        if (!card) return;
+        if (typeof card.getClientRects === 'function' && !card.getClientRects().length) return;
+        if (typeof card.scrollIntoView === 'function') card.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+        var inp = card.querySelector('input');
+        if (inp && typeof inp.focus === 'function') { try { inp.focus({ preventScroll: true }); } catch (e) { inp.focus(); } }
+      }, 0);
+    }
     return box;
   }
 
