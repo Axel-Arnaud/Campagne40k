@@ -104,6 +104,25 @@
     return Math.sqrt(dx * dx + dy * dy);
   }
 
+  /** Côté de l'unité qui décide (le monde IA porte unit.side). */
+  function unitSide(w) {
+    return (w && w.unit && w.unit.side) || 'TYR';
+  }
+
+  /** Probabilité exacte de réussir une charge 2D6 à la distance d (d en pouces). */
+  function chargeChance(d) {
+    var need = Math.max(2, Math.ceil(Number(d) || 0));
+    if (need <= 2) return 1;
+    if (need > 12) return 0;
+    var ok = 0;
+    for (var a = 1; a <= 6; a += 1) {
+      for (var b = 1; b <= 6; b += 1) {
+        if (a + b >= need) ok += 1;
+      }
+    }
+    return ok / 36;
+  }
+
   function nearest(list, from) {
     var best = null, bestD = Infinity;
     (list || []).forEach(function (e) { var d = dist(from, e); if (d < bestD) { bestD = d; best = e; } });
@@ -122,10 +141,12 @@
   function decide(w) {
     var prof = w.profile || PROFILES.SWARM;
     var cands = [];
-    var move = w.move || 6;
+    var move = Math.max(0, Number(w.move) || 6);
     var diff = String(w.difficulty || 'normal');
     var diffMul = diff === 'easy' ? 0.85 : (diff === 'hard' ? 1.1 : (diff === 'implacable' ? 1.2 : 1));
     var noise = diff === 'easy' ? 0.22 : (diff === 'hard' ? 0.08 : (diff === 'implacable' ? 0.04 : 0.12));
+    // Synergie : une unité dans une bulle Synapse est plus fiable (préférence tactique, pas de bonus aux dés).
+    var synapseBonus = w.synapseNearby ? 1.15 : 1;
 
     // Tir : cible visible à portée, prioriser selon le profil
     if (w.canShoot) {
@@ -134,48 +155,65 @@
         if (!e.hasLoS || !e.inRange) continue;
         var score = prof.shootWeight * (1 + (1 - Math.min(1, (e.wounds || 1) / 10)));
         if (prof.prefer === 'threat') score *= (1 + (e.value || 1) / 10);
+        if (e.inCover) score *= 0.9;
         cands.push({ kind: 'shoot', targetId: e.id, score: score * diffMul, reason: 'Cible visible à portée (' + (e.dist !== undefined ? e.dist.toFixed(1) : '?') + '", valeur ' + (e.value || 0) + ').' });
       }
     }
 
-    // Charge : si le profil l'aime et qu'une cible est atteignable
+    // Charge : comparer les cibles par chance de réussite (2D6 exacte) et par valeur.
     if (w.canCharge) {
       for (var j = 0; j < w.enemies.length; j += 1) {
         var ce = w.enemies[j];
-        var d = ce.dist;
+        var d = Number(ce.dist) || 0;
         if (d <= 1.5 || d > 12) continue; // trop proche (déjà engagé) ou trop loin
-        var cscore = prof.aggression * (1 + (prof.chargeThreshold - Math.min(prof.chargeThreshold, d)) / 12);
+        var chance = chargeChance(d);
+        var weakFactor = 1 + Math.max(0, 1 - Math.min(1, (ce.wounds || 4) / 12));
+        var cscore = prof.aggression * (0.4 + 0.6 * chance) * weakFactor * synapseBonus;
         if (prof.prefer === 'isolated' && (ce.distToFriends || 0) > 9) cscore *= 1.5;
         if (prof.prefer === 'threat') cscore *= (1 + (ce.value || 1) / 8);
         if (prof.prefer === 'nearest') cscore *= 1.2;
-        cands.push({ kind: 'charge', targetId: ce.id, score: cscore * diffMul, reason: 'Charge possible sur ' + (ce.name || 'cible') + ' à ' + d.toFixed(1) + '".' });
+        cands.push({
+          kind: 'charge', targetId: ce.id, score: cscore * diffMul,
+          reason: 'Charge sur ' + (ce.name || 'cible') + ' à ' + d.toFixed(1) + '" (' + Math.round(chance * 100) + '% de réussite).'
+        });
       }
     }
 
-    // Avancer vers objectif (si profil pas purement gunline)
+    // Avancer vers objectif (kind attendu par l\'app : move-objective)
     if (prof.objectiveWeight > 0 && w.objectives && w.objectives.length) {
       var bestO = null;
       for (var k = 0; k < w.objectives.length; k += 1) {
         var o = w.objectives[k];
-        var oscore = prof.objectiveWeight * (o.holder === unitSide(w) ? 0.35 : 1) * (1 + 1 / (1 + o.dist));
-        if (o.dist > (w.move || 6) * 2) oscore *= 0.8;
-        if (!bestO || oscore > bestO.score) bestO = { kind: 'objective', objId: o.id, score: oscore * diffMul, reason: 'Progression vers objectif ' + o.name + ' (' + o.dist.toFixed(1) + '").' };
+        var held = o.holder === unitSide(w);
+        var reachable = Number(o.dist) <= move;
+        var oscore = prof.objectiveWeight * (held ? 0.35 : 1) * (1 + 1 / (1 + Number(o.dist) || 0));
+        if (reachable && !held) oscore *= 1.25;
+        if (Number(o.dist) > move * 2) oscore *= 0.8;
+        if (!bestO || oscore > bestO.score) {
+          bestO = {
+            kind: 'move-objective', objId: o.id, score: oscore * diffMul,
+            reason: 'Progression vers objectif ' + o.name + ' (' + Number(o.dist).toFixed(1) + '")' + (reachable ? ' atteignable ce tour.' : '.')
+          };
+        }
       }
       if (bestO) cands.push(bestO);
     }
 
-    // Avancer vers l'ennemi (agressif / mêlée)
+    // Avancer vers l\'ennemi (agressif / mêlée)
     if (prof.aggression > 0.6 && w.enemies.length) {
-      var near = nearest(w.unit, w.enemies);
+      var near = nearest(w.enemies, w.unit);
       if (near && near.dist > 2) {
-        cands.push({ kind: 'advance', targetId: near.id, score: prof.aggression * 0.9 * diffMul, reason: 'Progression vers l\'ennemi le plus proche (' + near.dist.toFixed(1) + '").' });
+        var advScore = prof.aggression * 0.9 * synapseBonus * (near.dist <= move ? 1.15 : 1);
+        cands.push({ kind: 'advance', targetId: near.item.id, score: advScore * diffMul, reason: 'Progression vers l\'ennemi le plus proche (' + near.dist.toFixed(1) + '").' });
       }
     }
 
     // Tenir position (tir pur / appui)
     cands.push({ kind: 'hold', score: (prof.holdWeight + (w.canShoot ? 0.1 : 0.4)) * (diff === 'easy' ? 1.1 : 1), reason: 'Position conservée (tir/appui).' });
 
-    cands.sort(function (a, b) { return b.score - a.score; });
+    // Tri déterministe : score desc, puis ordre d\'émission stable.
+    cands.forEach(function (c, idx) { c._idx = idx; });
+    cands.sort(function (a, b) { return (b.score - a.score) || (a._idx - b._idx); });
     var best = cands[0];
     // bruit contrôlé selon difficulté (aucun modif de dés)
     if (cands.length > 1 && w.rand && w.rand() < noise && cands[1].score > best.score * 0.85) {
@@ -184,6 +222,7 @@
     }
     best.profile = prof.id;
     best.difficulty = diff;
+    best.candidates = cands.slice(0, 3).map(function (c) { return { kind: c.kind, score: Math.round(c.score * 100) / 100, reason: c.reason }; });
     return best;
   }
 
@@ -220,6 +259,7 @@
   return {
     PROFILES: PROFILES,
     profileFor: profileFor,
+    chargeChance: chargeChance,
     decide: decide,
     pathToward: pathToward,
     threatOf: threatOf

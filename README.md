@@ -7,7 +7,7 @@ conserve la progression de campagne.
 
 - Stack : **sans dépendance** (vanilla JS + PWA, build Node sans dépendance).
 - Données : snapshot **Wahapedia `wh40k11ed`** via `tools\refresh.mjs` (allowlist URLs, factions SM/TYR/QI) :
-  **19 fiches Flame Bearers** (noms proxy), **Imperial Knights jouables par le joueur**, **57 Tyranides**,
+  **19 fiches Flame Bearers** (affichées avec leur nom normal 40k ; renommage personnalisé possible), **Imperial Knights jouables par le joueur**, **57 Tyranides**,
   **61 détachements** (dont 14 Tyranides), hash `{detachments,datasheets}` lié à `data/overrides.json`.
 - **Règles officielles 11e** (Wahapedia) : engagement **2"** (5" vertical), cohérence **2"/9"**,
   battle-shock **2D6 vs Cd** (3D6 dans la portée de Synapse), charge 2D6 max 12", ligne de vue **1 mm**,
@@ -40,7 +40,10 @@ conserve la progression de campagne.
   dés adverses + **sauvegardes Tyranides automatiques** ; IA tyranide déterministe.
 - **IA tyranide par unité** : profils **SWARM / GUN / SYNAPSE / MONSTER / FLYER / SPORE / AMBUSH / SUPPORT**
   (déduits des mots-clés Wahapedia, aucun id de datasheet codé en dur), contournement des obstacles,
-  un seul niveau « Normal ». Détachements Tyranides restaurés.
+  comparaison de plusieurs actions (tir, charge avec probabilité 2D6 exacte, objectif, avance, tenue),
+  synergie Synapse, explications dans le journal, **4 difficultés** (Facile / Standard / Difficile /
+  Ruche implacable) qui n'affectent que les décisions, **jamais les dés**. Les Tyranides sont contrôlées
+  par l'app : **pas de détachement Tyranide à choisir** au setup.
 - **Non-superposition Tyranides** : séparation des bases (`modelPositions` + `modelsOverlap`),
   placement initial, réserves, mouvements, charges et fallback `repairTyranidSeparation` ;
   `Fly` ne dispense pas de finir sur une case/modèle libre ; `blockedPoints` enrichit A* ;
@@ -48,9 +51,12 @@ conserve la progression de campagne.
 - **Zoom / déplacement de la table** : pince à deux doigts, boutons, déplacement au fond, 44 px cibles ; molette retirée.
 - **Verrouiller la carte** : bloque le pan, le zoom et le déplacement de la carte elle-même ; les unités restent sélectionnables et déplaçables ; permet de défiler la page ; non mémorisé. Le drop est au dernier emplacement prévisualisé.
 - **Plein écran** : bouton global dans le header (téléphone inclus) + bouton carte. Utilise le plein écran natif quand le navigateur l’autorise, avec repli plein écran CSS ; le plein écran carte conserve contrôles, proportions et zoom, le plein écran application conserve la navigation et le scroll ; plein écran conservé entre les écrans ; non mémorisé.
-- Builder : détachements multiples (SM + Tyranides + Imperial Knights), améliorations, stratagèmes,
-  options d'armes, **budget de points réglable** (500/1000/1500/2000 + variantes), initiative.
-- Journal d'actions, sauvegarde/reprise locale (`ffh-mind.battle.v5`, campagne `ffh-mind.campaign.v1`).
+- Builder : détachements multiples côté joueur (SM + Imperial Knights), améliorations, stratagèmes,
+  options d'armes, **budget de points réglable** (500/1000/1500/2000 + variantes), initiative,
+  **plusieurs exemplaires d'une même datasheet** (instances distinctes, renommage possible).
+- Distances de règles **socle-à-socle** (engagement, portée de tir, charge, synapse) via les socles réellement placés ; les déplacements restent mesurés centre à centre.
+- Progression **Hive Fleet** visible : menace 0-10, adaptations, mutations, pertes/survivants, renforts, historique.
+- Journal d'actions, sauvegarde/reprise locale (`ffh-mind.battle.v5` migrée en interne v6, campagne `ffh-mind.campaign.v1` migrée en v2 : erreurs de stockage visibles, export/import JSON, backups et restauration).
 - **Aucune restriction de test** : plus de caps 1–2 SM / 2–3 TYR, plus d'étiquette « prototype ».
 
 ## Architecture
@@ -76,7 +82,7 @@ node tools\build.mjs            # rebuild index.html, sw.js, manifest, icônes (
 node tools\refresh.mjs --selftest
 node tools\refresh.mjs           # régénère data/rules.json + rebind overrides (réseau)
 node tools\verify.mjs           # N checks (données, structure, CSP, offline, déterminisme)
-tools\run-dom-tests.cmd         # 21 tests jsdom (jsdom dans %TEMP%\opencode\node_modules)
+tools\run-dom-tests.cmd         # 24 tests jsdom (jsdom dans %TEMP%\opencode\node_modules)
 ```
 
 ## Fichiers générés

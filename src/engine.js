@@ -143,6 +143,19 @@
     return Math.sqrt(dx * dx + dy * dy);
   }
 
+  /** Distance minimale entre deux ensembles de socles {cx, cy, r} (en pouces), 0 si contact. */
+  function minBaseDistance(modelsA, modelsB) {
+    var best = Infinity;
+    (modelsA || []).forEach(function (a) {
+      (modelsB || []).forEach(function (b) {
+        var dx = a.cx - b.cx, dy = a.cy - b.cy;
+        var d = Math.sqrt(dx * dx + dy * dy) - (Number(a.r) || 0) - (Number(b.r) || 0);
+        if (d < best) best = d;
+      });
+    });
+    return best < 0 ? 0 : best;
+  }
+
   function distPointsInches(a, b, table) {
     var d = tableDims(table);
     var dx = a.x - b.x;
@@ -160,18 +173,25 @@
   /** Engagement (11e) : 2" horizontalement. */
   function engagementRange() { return RULES.engagementHorizontal; }
 
+  // Hook optionnel fourni par l'app : distance socle-à-socle (au lieu du centre à centre).
+  var edgeDistanceFn = null;
+  function setEdgeDistanceFn(fn) { edgeDistanceFn = (typeof fn === 'function') ? fn : null; }
+  function unitDistance(a, b, table) {
+    return edgeDistanceFn ? edgeDistanceFn(a, b, table) : distInches(a, b, table);
+  }
+
   function isEngaged(unit, battle) {
     if (!isAlive(unit)) return false;
     var t = battle ? battle.table : null;
     return battle.units.some(function (other) {
-      return other.side !== unit.side && isAlive(other) && distInches(unit, other, t) <= RULES.engagementHorizontal;
+      return other.side !== unit.side && isAlive(other) && unitDistance(unit, other, t) <= RULES.engagementHorizontal;
     });
   }
 
   function engagedWith(unit, battle) {
     var t = battle ? battle.table : null;
     return battle.units.filter(function (other) {
-      return other.side !== unit.side && isAlive(other) && distInches(unit, other, t) <= RULES.engagementHorizontal;
+      return other.side !== unit.side && isAlive(other) && unitDistance(unit, other, t) <= RULES.engagementHorizontal;
     });
   }
 
@@ -417,9 +437,12 @@
     modelsAlive: modelsAlive,
     isAlive: isAlive,
     distInches: distInches,
+    minBaseDistance: minBaseDistance,
     distPointsInches: distPointsInches,
     distToPointInches: distToPointInches,
     engagementRange: engagementRange,
+    setEdgeDistanceFn: setEdgeDistanceFn,
+    unitDistance: unitDistance,
     coherencyViolations: coherencyViolations,
     isEngaged: isEngaged,
     engagedWith: engagedWith,

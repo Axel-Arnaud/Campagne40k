@@ -69,7 +69,11 @@
     if (o.checked) node.checked = true;
     if (o.role) node.setAttribute('role', o.role);
     if (o.ariaLabel) node.setAttribute('aria-label', o.ariaLabel);
-    if (o.style) { Object.keys(o.style).forEach(function (k) { node.style[k] = o.style[k]; }); }
+    if (o.style) {
+      if (typeof o.style === 'string') { node.style.cssText = o.style; }
+      else if (typeof o.style.cssText !== 'undefined') { node.style.cssText = o.style.cssText; }
+      else { Object.keys(o.style).forEach(function (k) { node.style[k] = o.style[k]; }); }
+    }
     if (o.on) { Object.keys(o.on).forEach(function (evt) { node.addEventListener(evt, o.on[evt]); }); }
     var list = children === undefined ? [] : (Array.isArray(children) ? children : [children]);
     list.forEach(function (child) {
@@ -108,6 +112,8 @@
   function tableOf() { return { w: TW(), h: TH() }; }
   function terrainOf() { return (state.battle && state.battle.terrain) || []; }
   function distInches(a, b) { return E.distInches(a, b, tableOf()); }
+  // Règles (engagement, portée, charge, synapse) : socle-à-socle via l'empreinte d'unité.
+  E.setEdgeDistanceFn(function (a, b, table) { return unitEdgeInches(a, b, table); });
   function distToPointInches(u, pt) { return E.distToPointInches(u, pt, tableOf()); }
   function getMove(unit) { return E.parseMoveInches(getModelStat(unit, 'M', '6"')); }
   function getLd(unit) { return getModelStat(unit, 'LD', '7+'); }
@@ -344,6 +350,24 @@
       halfH = Math.max(halfH, Math.abs(m.cy - cy0) + m.r);
     });
     return { cx: cx0, cy: cy0, halfW: halfW, halfH: halfH };
+  }
+
+  // Socles réellement placés (unité + Leaders attachés) pour une mesure socle-à-socle.
+  function unitModelsForEdge(u, tw, th) {
+    var base = modelPositions(u, tw, th);
+    var battle = state.battle;
+    if (!battle) return base;
+    var leaders = attachedLeadersOf(battle, u.id, false);
+    if (!leaders.length) return base;
+    return modelPositionsWithAttached(u, battle, tw, th);
+  }
+
+  // Distance socle-à-socle exacte (paire de socles la plus proche), en pouces.
+  function unitEdgeInches(a, b, table) {
+    if (!a || !b || !isAlive(a) || !isAlive(b)) return Infinity;
+    var tw = (table && Number(table.w)) || TW();
+    var th = (table && Number(table.h)) || TH();
+    return E.minBaseDistance(unitModelsForEdge(a, tw, th), unitModelsForEdge(b, tw, th));
   }
 
   function modelsOverlap(a, b) {
@@ -607,11 +631,12 @@
     c.version = CAMPAIGN_VERSION;
     c.saveSchema = 'ffh-mind.campaign';
     c.savedAt = c.savedAt || nowText();
-    c.hive = c.hive && typeof c.hive === 'object' ? c.hive : { threatLevel: 0, adaptations: [], losses: 0, survivors: 0, reinforcements: [], history: [] };
+    c.hive = c.hive && typeof c.hive === 'object' ? c.hive : { threatLevel: 0, adaptations: [], losses: 0, survivors: 0, reinforcements: [], mutations: [], history: [] };
     c.hive.threatLevel = Math.max(0, Math.min(10, Number(c.hive.threatLevel) || 0));
     c.hive.adaptations = Array.isArray(c.hive.adaptations) ? c.hive.adaptations : [];
     c.hive.history = Array.isArray(c.hive.history) ? c.hive.history : [];
     c.hive.reinforcements = Array.isArray(c.hive.reinforcements) ? c.hive.reinforcements : [];
+    c.hive.mutations = Array.isArray(c.hive.mutations) ? c.hive.mutations : [];
     c.pool = c.pool.map(function (e, idx) {
       var n = Object.assign({}, e);
       n.instanceId = String(n.instanceId || (n.datasheetId || 'unit') + '#c' + (idx + 1));
@@ -912,7 +937,19 @@
       tyrMoveTrails: [],
       reservesArrived: []
     };
-    (config.smIds || []).forEach(function (id) { var wb = (window.FFHMCampaign && state.campaign) ? ((window.FFHMCampaign.entryOf(state.campaign, id) || {}).woundsBonus || 0) : 0; var u = makeUnit(id, 'SM', wb); if (u) battle.units.push(u); });
+    var _poolUse = {};
+    (config.smIds || []).forEach(function (id) {
+      var wb = 0, poolInst = '';
+      if (window.FFHMCampaign && state.campaign) {
+        var matches = (state.campaign.pool || []).filter(function (e) { return e.datasheetId === id; });
+        var k = _poolUse[id] || 0;
+        var entry = matches[k] || null;
+        if (!entry) entry = window.FFHMCampaign.ensureEntry(state.campaign, id, (getDatasheet(id) || {}).name || id, 'unit-' + id + '#' + (k + 1));
+        if (entry) { wb = entry.woundsBonus || 0; poolInst = entry.instanceId || ''; _poolUse[id] = k + 1; }
+      }
+      var u = makeUnit(id, 'SM', wb);
+      if (u) { if (poolInst) u.poolInstanceId = poolInst; battle.units.push(u); }
+    });
     (config.tyrIds || []).forEach(function (id) { var u = makeUnit(id, 'TYR'); if (u) battle.units.push(u); });
     placeDefaults(battle);
     attachLeaders(battle, config.leaderAttachments);
@@ -1058,7 +1095,7 @@
         if (u.side === 'TYR') repairTyranidSeparation(battle, u.id);
         battle.reservesArrived.push(key);
         added += 1;
-        logEvent(battle, 'Réserve : ' + u.name + ' entre en jeu (' + (r.note || 'round ' + r.round) + ').');
+        logEvent(battle, 'Réserve : ' + uName(u) + ' entre en jeu (' + (r.note || 'round ' + r.round) + ').');
       });
     });
     return added;
@@ -1213,7 +1250,7 @@
       }
       unit.pos = { x: pos.x, y: pos.y };
       syncAttachedLeaders(b, unit);
-      logEvent(b, unit.name + ' déployé en (' + Math.round(unit.pos.x) + ',' + Math.round(unit.pos.y) + ').');
+      logEvent(b, uName(unit) + ' déployé en (' + Math.round(unit.pos.x) + ',' + Math.round(unit.pos.y) + ').');
       save(); render(); return;
     }
 
@@ -1251,7 +1288,7 @@
       pos.y = E.clamp(pos.y, zone.yMin, zone.yMax);
       unit.pos = { x: pos.x, y: pos.y };
       syncAttachedLeaders(b, unit);
-      logEvent(b, unit.name + ' déployé en (' + Math.round(unit.pos.x) + ',' + Math.round(unit.pos.y) + ').');
+      logEvent(b, uName(unit) + ' déployé en (' + Math.round(unit.pos.x) + ',' + Math.round(unit.pos.y) + ').');
       save(); render(); return;
     }
     if (b.phase === 'player' && b.playerStep === 'move') {
@@ -1460,9 +1497,9 @@
     var dist = Math.sqrt(dx * dx + dy * dy);
     if (dist <= 0.05) return { ok: false, error: 'Aucun déplacement.' };
 
-    var wouldEnd = { pos: { x: destPos.x, y: destPos.y }, side: unit.side, woundsRemaining: 1, woundsPerModel: 1, status: 'active' };
+    var wouldEnd = Object.assign({}, unit, { pos: { x: destPos.x, y: destPos.y } });
     var tooClose = battle.units.some(function (other) {
-      return other.id !== unit.id && other.side !== unit.side && isAlive(other) && distInches(wouldEnd, other) <= E.RULES.engagementHorizontal;
+      return other.id !== unit.id && other.side !== unit.side && isAlive(other) && unitEdgeInches(wouldEnd, other) <= E.RULES.engagementHorizontal;
     });
     if (tooClose) {
       if (mode === 'fallback') return { ok: false, error: 'Repli invalide: finirait à 2\" d\'un ennemi.' };
@@ -1500,7 +1537,7 @@
     state.ui.lastMove = { unitId: unit.id, from: { x: startPos.x, y: startPos.y }, to: { x: unit.pos.x, y: unit.pos.y }, mode: mode, advanceRoll: unit.turn._advanceRoll || unit.turn.advanceRoll || 0, round: battle.round, phase: battle.phase, step: battle.playerStep };
     var rem = Math.max(0, maxTotal - unit.turn.movedInches);
     var label = mode === 'advance' ? 'Avance' : (mode === 'fallback' ? 'Repli' : 'Mouvement');
-    logEvent(battle, unit.name + ' : ' + label + ' de ' + routeDistance.toFixed(1) + '" (reste ' + rem.toFixed(1) + '").');
+    logEvent(battle, uName(unit) + ' : ' + label + ' de ' + routeDistance.toFixed(1) + '" (reste ' + rem.toFixed(1) + '").');
     return { ok: true };
   }
 
@@ -1511,7 +1548,7 @@
     if (!unit) return;
     E.ensureTurnFlags(unit);
     var hist = unit.turn.moveHistory || [];
-    if (!hist.length) { logEvent(b, 'Aucun mouvement à annuler pour ' + unit.name + '.'); save(); render(); return; }
+    if (!hist.length) { logEvent(b, 'Aucun mouvement à annuler pour ' + uName(unit) + '.'); save(); render(); return; }
     if (unit.turn.shot || unit.turn.charged || unit.turn.fought) { logEvent(b, 'Annulation impossible: l\'unité a déjà agi.'); save(); render(); return; }
     var last = hist.pop();
     unit.pos = { x: last.from.x, y: last.from.y };
@@ -1534,7 +1571,7 @@
     if (state.ui.lastMove && state.ui.lastMove.unitId === unit.id) {
       state.ui.lastMove = hist.length ? { unitId: unit.id, from: hist[hist.length-1].from, to: hist[hist.length-1].to, mode: hist[hist.length-1].mode, round:b.round, phase:b.phase, step:b.playerStep } : null;
     }
-    logEvent(b, 'Annulation du dernier mouvement de ' + unit.name + ' (reste ' + Math.max(0, (getMove(unit) + ((unit.turn.advanced && (unit.turn._advanceRoll||unit.turn.advanceRoll)) ? (unit.turn._advanceRoll||unit.turn.advanceRoll) : 0)) - (unit.turn.movedInches||0)).toFixed(1) + '").');
+    logEvent(b, 'Annulation du dernier mouvement de ' + uName(unit) + ' (reste ' + Math.max(0, (getMove(unit) + ((unit.turn.advanced && (unit.turn._advanceRoll||unit.turn.advanceRoll)) ? (unit.turn._advanceRoll||unit.turn.advanceRoll) : 0)) - (unit.turn.movedInches||0)).toFixed(1) + '").');
     save(); render();
   }
 
@@ -1572,7 +1609,7 @@
       var unit = b.units.find(function (u) { return u.id === p.unitId; });
       if (unit) {
         unit.turn._advanceRoll = rolls[0];
-        logEvent(b, unit.name + ' : jet d\'Avance = ' + rolls[0] + '" (M' + getMove(unit) + ' + ' + rolls[0] + ' = ' + (getMove(unit) + rolls[0]) + '").');
+        logEvent(b, uName(unit) + ' : jet d\'Avance = ' + rolls[0] + '" (M' + getMove(unit) + ' + ' + rolls[0] + ' = ' + (getMove(unit) + rolls[0]) + '").');
       }
       clearPending(b); save(); render(); return;
     }
@@ -1674,7 +1711,7 @@
         var kws = (weapon.keywords || []).map(function (k) { return String(k).toLowerCase(); });
         if (kws.indexOf('assault') === -1) return { ok: false, error: 'A avancé (arme non Assault).' };
       }
-      var d = distInches(attacker, target);
+      var d = unitEdgeInches(attacker, target);
       var range = parseInt(String(weapon.range || '0').replace(/[^0-9]/g, ''), 10) || 0;
       if (d > range) return { ok: false, error: 'Cible hors portée (' + d.toFixed(1) + '" > ' + range + '").' };
       // 11e : la cible d'un tir à distance doit être NON ENGAGÉE (sauf MONSTER/VEHICLE en engagement, non modélisé ici)
@@ -1686,7 +1723,7 @@
       }
     } else {
       if (!E.canFight(attacker, battle)) return { ok: false, error: 'Combat impossible (pas engagée ou a déjà combattu).' };
-      if (distInches(attacker, target) > E.RULES.engagementHorizontal) return { ok: false, error: 'Cible non engagée (portée de combat : 2").' };
+      if (unitEdgeInches(attacker, target) > E.RULES.engagementHorizontal) return { ok: false, error: 'Cible non engagée (portée de combat : 2").' };
     }
 
     var attacksRoll = rollAttacks(weapon, modelsAlive(weaponSource || attacker), battle);
@@ -1843,7 +1880,7 @@
       var dealt = applyDamageWithAttached(battle, target, damageTotal, attacker);
       logEvent(battle, 'Dégâts: ' + dealt + ' dans l’unité (garde du corps d’abord, leader ensuite).');
     } else if (target) {
-      logEvent(battle, 'Aucun dégât sur ' + target.name + '.');
+      logEvent(battle, 'Aucun dégât sur ' + uName(target) + '.');
     }
     if (attacker) {
       E.ensureTurnFlags(attacker);
@@ -1867,7 +1904,7 @@
     if (unit.turn.moved || unit.turn.advanced || unit.turn.fellBack) { logEvent(battle, 'Unité a déjà bougé.'); save(); render(); return; }
     if (E.isEngaged(unit, battle)) { logEvent(battle, 'Unité engagée: impossible d\'avancer.'); save(); render(); return; }
     setPending(battle, { kind: 'advance', stageLabel: 'Jet d\'Avance (D6)', unitId: unit.id, count: 1 });
-    logEvent(battle, unit.name + ' : lancez le D6 d\'Avance.');
+    logEvent(battle, uName(unit) + ' : lancez le D6 d\'Avance.');
     save(); render();
   }
 
@@ -1879,11 +1916,11 @@
     if (attacker.side !== 'SM') return { ok: false, error: 'Attaquant non joueur.' };
     if (target.side === attacker.side) return { ok: false, error: 'Cible invalide.' };
     if (!E.canCharge(attacker, battle)) return { ok: false, error: 'Charge impossible (déjà chargée, a avancé/reculé, ou engagée).' };
-    var d = distInches(attacker, target);
+    var d = unitEdgeInches(attacker, target);
     if (d > E.RULES.chargeMax) return { ok: false, error: 'Trop loin pour charge (' + d.toFixed(1) + '" > ' + E.RULES.chargeMax + '").' };
     // Le contournement est évalué après le jet ; un obstacle en ligne droite ne rejette pas prématurément la charge.
     setPending(battle, { kind: 'charge', stageLabel: 'Jet de Charge (2D6)', attackerId: attacker.id, targetId: target.id, dist: d, count: 2 });
-    logEvent(battle, attacker.name + ' déclare une charge sur ' + target.name + ' (distance ' + d.toFixed(1) + '"). Entrez 2D6.');
+    logEvent(battle, uName(attacker) + ' déclare une charge sur ' + uName(target) + ' (distance ' + d.toFixed(1) + '"). Entrez 2D6.');
     save(); render();
     return { ok: true };
   }
@@ -1900,15 +1937,15 @@
       // fin de la charge : à moins de 2" (portée d'engagement 11e), trajet courbe/coudes + contournement
       var stopDist = Math.max(0, p.dist - 1.5);
       var usedCharge = moveChargeToward(attacker, target.pos, Math.min(stopDist, total), battle, unitIsFlying(attacker)) || 0;
-      if (distInches(attacker, target) > E.RULES.engagementHorizontal) {
+      if (unitEdgeInches(attacker, target) > E.RULES.engagementHorizontal) {
         var remainingCharge = Math.max(0, total - usedCharge);
-        var need = Math.max(0, distInches(attacker, target) - (E.RULES.engagementHorizontal - 0.5));
+        var need = Math.max(0, unitEdgeInches(attacker, target) - (E.RULES.engagementHorizontal - 0.5));
         if (remainingCharge > 0.001 && need > 0.001) moveChargeToward(attacker, target.pos, Math.min(need, remainingCharge), battle, unitIsFlying(attacker));
       }
       syncAttachedLeaders(battle, attacker);
-      logEvent(battle, attacker.name + ' réussit sa charge (' + total + '" vs ' + p.dist.toFixed(1) + '").');
+      logEvent(battle, uName(attacker) + ' réussit sa charge (' + total + '" vs ' + p.dist.toFixed(1) + '").');
     } else {
-      logEvent(battle, (attacker ? attacker.name : 'Unité') + ' échoue sa charge.');
+      logEvent(battle, (attacker ? uName(attacker) : 'Unité') + ' échoue sa charge.');
     }
     clearPending(battle); save(); render();
   }
@@ -1950,7 +1987,7 @@
       var ld = E.parseTarget(getLd(unit));
       var syn = withinSynapse(battle, unit);
       setPending(battle, { kind: 'moral', stageLabel: 'Test de Battleshock (2D6' + (syn ? ' — Synapse: 3D6' : '') + ')', unitId: unit.id, count: syn ? 3 : 2, ld: ld, synapse: syn });
-      logEvent(battle, unit.name + ' : test de battleshock requis (Cd ' + ld + '+) sur ' + (syn ? '3D6 (portée de Synapse)' : '2D6') + '. Entrez vos dés.');
+      logEvent(battle, uName(unit) + ' : test de battleshock requis (Cd ' + ld + '+) sur ' + (syn ? '3D6 (portée de Synapse)' : '2D6') + '. Entrez vos dés.');
       save(); render();
       return;
     }
@@ -1967,7 +2004,7 @@
       if (!isAlive(other) || other.side !== unit.side || other.id === unit.id) return false;
       var ods = getDatasheet(other.datasheetId);
       var otherSyn = (ods && ods.abilities || []).some(function (a) { return /^synapse$/i.test(String(a.name || '')); }) || hasKeyword(other, 'Synapse');
-      return otherSyn && distInches(unit, other) <= 6;
+      return otherSyn && unitEdgeInches(unit, other) <= 6;
     });
   }
 
@@ -1978,7 +2015,7 @@
     if (unit) {
       unit.battleshocked = !passed;
       attachedLeadersOf(battle, unit.id, true).forEach(function (leader) { leader.battleshocked = !passed; });
-      logEvent(battle, unit.name + ' : battleshock [' + rolls.join(', ') + '] = ' + total + ' vs Cd ' + p.ld + '+ => ' + (passed ? 'Réussi.' : 'ÉCHOUÉ (Battleshock, OC 0).'));
+      logEvent(battle, uName(unit) + ' : battleshock [' + rolls.join(', ') + '] = ' + total + ' vs Cd ' + p.ld + '+ => ' + (passed ? 'Réussi.' : 'ÉCHOUÉ (Battleshock, OC 0).'));
     }
     clearPending(battle);
     var q = battle._moralQueue || [];
@@ -2003,7 +2040,7 @@
     var mission = getMission(b.missionId);
     var zone = mission.deployment.sm;
     var bad = b.units.find(function (u) { return u.side === 'SM' && (u.pos.y < zone.yMin || u.pos.y > zone.yMax); });
-    if (bad) { logEvent(b, 'Déploiement invalide: ' + bad.name + ' est hors de la zone sud.'); save(); render(); return; }
+    if (bad) { logEvent(b, 'Déploiement invalide: ' + uName(bad) + ' est hors de la zone sud.'); save(); render(); return; }
     b.phase = 'start';
     b.round = 1;
     b.cp.SM = 1; b.cp.TYR = 1;
@@ -2137,7 +2174,7 @@
       b.campaignSummary = summary;
       saveCampaign();
       logEvent(b, 'Campagne: ' + (outcome === 'win' ? 'Victoire' : (outcome === 'loss' ? 'Défaite' : 'Égalité')) +
-        ' — +' + summary.requisitionGained + ' réquisition (total ' + summary.requisitionTotal + '), +' + summary.xpTotal + ' XP. Menace Ruche: ' + (summary.hiveThreat || 0) + '/10.' + (summary.hiveAdaptation ? ' Adaptation: ' + summary.hiveAdaptation : ''));
+        ' — +' + summary.requisitionGained + ' réquisition (total ' + summary.requisitionTotal + '), +' + summary.xpTotal + ' XP. Menace Ruche: ' + (summary.hiveThreat || 0) + '/10.' + (summary.hiveAdaptation ? ' Adaptation: ' + summary.hiveAdaptation : '') + ((summary.hiveMutations && summary.hiveMutations.length) ? ' Mutation: ' + summary.hiveMutations.join('; ') : '') + ((summary.hiveReinforcements && summary.hiveReinforcements.length) ? ' Renforts: ' + summary.hiveReinforcements.map(function (r) { return (r.count || 1) + '× ' + (r.datasheetId || '?'); }).join(', ') : ''));
       (summary.rankedUps || []).forEach(function (r) { logEvent(b, 'Promotion: ' + r + '.'); });
       if (summary.nextUnlocked > summary.missionIndex) logEvent(b, 'Mission ' + summary.nextUnlocked + ' débloquée.');
     }
@@ -2186,7 +2223,7 @@
         var total = E.sum(rolls);
         var ld = E.parseTarget(getLd(u));
         u.battleshocked = total < ld;
-        logEvent(battle, u.name + ' battleshock auto: [' + rolls.join(', ') + '] = ' + total + ' vs Cd ' + ld + '+ => ' + (u.battleshocked ? 'Battleshock.' : 'OK.'));
+        logEvent(battle, uName(u) + ' battleshock auto: [' + rolls.join(', ') + '] = ' + total + ' vs Cd ' + ld + '+ => ' + (u.battleshocked ? 'Battleshock.' : 'OK.'));
       } else if (u.battleshocked) {
         // ne peut plus être battle-shocked sans test; reste... on teste quand même si déjà shocked → couvert par needsBattleShock
         u.battleshocked = false;
@@ -2440,7 +2477,7 @@
     if (!dest) {
       unit.turn.moved = true;
       unit.turn.action = 'hold';
-      logEvent(battle, unit.name + ' : tient la position. [' + prof.name + ']');
+      logEvent(battle, uName(unit) + ' : tient la position. [' + prof.name + ']');
       return;
     }
 
@@ -2454,7 +2491,7 @@
       advanceRoll = E.rollD6(battle);
       advance = true;
       budget += advanceRoll;
-      logEvent(battle, unit.name + ' : Avance (D6 = ' + advanceRoll + '").');
+      logEvent(battle, uName(unit) + ' : Avance (D6 = ' + advanceRoll + '").');
     }
 
     var waypoints = AI.pathToward(from, dest, tableOf(), terrainOf(), { flying: flying, blockedPoints: unitBlockedPoints(unit, battle) });
@@ -2488,7 +2525,7 @@
     if (movedTotal < 0.05) {
       unit.turn.moved = true;
       unit.turn.action = 'hold';
-      logEvent(battle, unit.name + ' : chemin bloqué ou trop court, reste en place. [' + prof.name + ']');
+      logEvent(battle, uName(unit) + ' : chemin bloqué ou trop court, reste en place. [' + prof.name + ']');
       return;
     }
 
@@ -2501,7 +2538,7 @@
         unit.pos = { x: fromPos.x, y: fromPos.y };
         syncAttachedLeaders(battle, unit);
         unit.turn.moved = true; unit.turn.action = 'hold';
-        logEvent(battle, unit.name + ' : aucune place libre, reste en place. [' + prof.name + ']');
+        logEvent(battle, uName(unit) + ' : aucune place libre, reste en place. [' + prof.name + ']');
         return;
       }
     }
@@ -2516,7 +2553,7 @@
       dist: movedTotal, mode: advance ? 'advance' : 'move'
     });
     var why = decision.reason ? ' ' + decision.reason : '';
-    logEvent(battle, unit.name + ' [' + prof.name + '] : ' + (advance ? 'Avance' : 'Mouvement') + ' de ' + movedTotal.toFixed(1) + '"' + (advance ? ' (D6=' + advanceRoll + ')' : '') + '.' + why);
+    logEvent(battle, uName(unit) + ' [' + prof.name + '] : ' + (advance ? 'Avance' : 'Mouvement') + ' de ' + movedTotal.toFixed(1) + '"' + (advance ? ' (D6=' + advanceRoll + ')' : '') + '.' + why);
   }
 
   function tyrAutoAttack(battle, attacker, target, weapon) {
@@ -2525,12 +2562,12 @@
     if (weapon.type === 'Ranged') {
       var los = hasLoS(attacker, target);
       if (!los.visible) {
-        logEvent(battle, attacker.name + ' : pas de ligne de vue sur ' + target.name + ' (obstacle), tir annulé.');
+        logEvent(battle, uName(attacker) + ' : pas de ligne de vue sur ' + uName(target) + ' (obstacle), tir annulé.');
         return false;
       }
       var range = parseInt(String(weapon.range || '0').replace(/[^0-9]/g, ''), 10) || 0;
-      if (distInches(attacker, target) > range) return false;
-    } else if (distInches(attacker, target) > E.RULES.engagementHorizontal) {
+      if (unitEdgeInches(attacker, target) > range) return false;
+    } else if (unitEdgeInches(attacker, target) > E.RULES.engagementHorizontal) {
       return false;
     }
 
@@ -2573,7 +2610,7 @@
       var dmgR = rollDamageExpr(weapon.D, failed, battle);
       if (!dmgR.ok) return false;
       var dealt = applyDamageWithAttached(battle, target, dmgR.value, attacker);
-      logEvent(battle, 'Dégâts: ' + dealt + ' (D=' + (weapon.D || '-') + ') dans ' + target.name + ' (garde du corps d’abord, leader ensuite).');
+      logEvent(battle, 'Dégâts: ' + dealt + ' (D=' + (weapon.D || '-') + ') dans ' + uName(target) + ' (garde du corps d’abord, leader ensuite).');
     }
     return false;
   }
@@ -2646,12 +2683,12 @@
     var targets = battle.units.filter(function (other) {
       if (other.side === unit.side || !isAlive(other) || isAttachedLeader(other)) return false;
       var p = unitInches(other);
-      if (E.distPointsInches(from, p, tableOf()) > range) return false;
+      if (unitEdgeInches(unit, other) > range) return false;
       if (E.isEngaged(other, battle)) return false; // cible non engagée (11e)
       return T.lineOfSight(from, p, terrainOf(), {}).visible;
-    }).sort(function (a, b) { return distInches(unit, a) - distInches(unit, b); });
+    }).sort(function (a, b) { return unitEdgeInches(unit, a) - unitEdgeInches(unit, b); });
     if (targets.length === 0) {
-      logEvent(battle, unit.name + ' : aucune cible visible à portée de tir (' + range + '").');
+      logEvent(battle, uName(unit) + ' : aucune cible visible à portée de tir (' + range + '").');
       unit.turn.shot = true;
       return false;
     }
@@ -2668,25 +2705,25 @@
     if (!dec || dec.kind !== 'charge' || !dec.targetId) return;
     var target = battle.units.find(function (u) { return u.id === dec.targetId; });
     if (!target || !isAlive(target)) return;
-    var d = distInches(unit, target);
+    var d = unitEdgeInches(unit, target);
     if (d > E.RULES.chargeMax || d <= E.RULES.engagementHorizontal) return;
     // Le déplacement de charge cherchera un contournement (coudes/courbe) au lieu de renoncer au simple décor en chemin.
     var roll = E.rollDice(battle, 2);
     var total = E.sum(roll);
-    logEvent(battle, unit.name + ' [' + dec.profile + '] tente une charge sur ' + target.name + ' : 2D6 [' + roll.join(', ') + '] = ' + total + '" (distance ' + d.toFixed(1) + '").');
+    logEvent(battle, uName(unit) + ' [' + dec.profile + '] tente une charge sur ' + uName(target) + ' : 2D6 [' + roll.join(', ') + '] = ' + total + '" (distance ' + d.toFixed(1) + '").');
     if (total >= Math.ceil(d)) {
       unit.turn.charged = true; unit.turn.moved = true; unit.turn.action = 'charge';
       var stopDist = Math.max(0, d - 1.5);
       var usedCharge = moveChargeToward(unit, target.pos, Math.min(stopDist, total), battle, unitIsFlying(unit)) || 0;
-      if (distInches(unit, target) > E.RULES.engagementHorizontal) {
+      if (unitEdgeInches(unit, target) > E.RULES.engagementHorizontal) {
         var remainingCharge = Math.max(0, total - usedCharge);
-        var need = Math.max(0, distInches(unit, target) - (E.RULES.engagementHorizontal - 0.5));
+        var need = Math.max(0, unitEdgeInches(unit, target) - (E.RULES.engagementHorizontal - 0.5));
         if (remainingCharge > 0.001 && need > 0.001) moveChargeToward(unit, target.pos, Math.min(need, remainingCharge), battle, unitIsFlying(unit));
       }
-      logEvent(battle, unit.name + ' réussit sa charge.');
+      logEvent(battle, uName(unit) + ' réussit sa charge.');
     } else {
       // A24 : une charge échouée ne consomme pas `charged` ; l'unité ne bouge pas.
-      logEvent(battle, unit.name + ' échoue sa charge.');
+      logEvent(battle, uName(unit) + ' échoue sa charge.');
     }
   }
 
@@ -2707,7 +2744,7 @@
     var weapon = pickWeapon(ds, 'Melee');
     if (!weapon) {
       // Pas d'arme de mêlée : signaler une résolution assistée plutôt qu'inventer.
-      if (prof === 'SPORE') logEvent(battle, unit.name + ' : spore au contact — résolution de la détonation manuelle (voir la fiche de l\'unité).');
+      if (prof === 'SPORE') logEvent(battle, uName(unit) + ' : spore au contact — résolution de la détonation manuelle (voir la fiche de l\'unité).');
       unit.turn.fought = true;
       return false;
     }
@@ -2720,12 +2757,12 @@
    * Fin d'unité : XP de campagne, journal. (Pas de règle maison hors 11e.)
    */
   function onUnitDestroyed(battle, attacker, target) {
-    logEvent(battle, target.name + ' est DÉTRUITE.');
+    logEvent(battle, uName(target) + ' est DÉTRUITE.');
     if (battle.campaignMission && state.campaign && attacker && attacker.side === 'SM') {
       var gained = C ? C.XP.kill : 10;
-      C.gainXp(state.campaign, attacker.datasheetId, gained, 'Élimination : ' + target.name);
-      if (C.addKill) C.addKill(state.campaign, attacker.datasheetId);
-      logEvent(battle, target.name + ' détruite par ' + attacker.name + ' (+' + gained + ' XP).');
+      C.gainXp(state.campaign, attacker.datasheetId, gained, 'Élimination : ' + uName(target), attacker.poolInstanceId);
+      if (C.addKill) C.addKill(state.campaign, attacker.datasheetId, attacker.poolInstanceId);
+      logEvent(battle, uName(target) + ' détruite par ' + uName(attacker) + ' (+' + gained + ' XP).');
     }
   }
 
@@ -2834,7 +2871,10 @@
       campCard.appendChild(el('h2', { text: 'Campagne — ' + ((rules.campaign && rules.campaign.name) || 'La Ruche de Cendre') }));
       campCard.appendChild(el('p', { className: 'small muted', text: 'Mission ' + Math.min(6, camp.missionIndex) + '/6 débloquée · Réquisition ' + (camp.requisition || 0) + ' · Pool: ' + sum.units + ' unités, ' + sum.xp + ' XP, ' + sum.kills + ' éliminations' }));
       var hive = camp.hive || { threatLevel: 0, adaptations: [] };
-      campCard.appendChild(el('p', { className: 'small muted', text: 'Menace Ruche: ' + (hive.threatLevel || 0) + '/10' + ((hive.adaptations && hive.adaptations.length) ? ' · Adaptation: ' + hive.adaptations[hive.adaptations.length - 1] : '') }));
+      var hiveTxt = 'Menace Ruche: ' + (hive.threatLevel || 0) + '/10' + ((hive.adaptations && hive.adaptations.length) ? ' · Adaptation: ' + hive.adaptations[hive.adaptations.length - 1] : '');
+      if (hive.mutations && hive.mutations.length) hiveTxt += ' · Mutation: ' + hive.mutations.join('; ');
+      if (hive.reinforcements && hive.reinforcements.length) hiveTxt += ' · Renforts: ' + hive.reinforcements.map(function (r) { return (r.count || 1) + '× ' + (r.datasheetId || '?'); }).join(', ');
+      campCard.appendChild(el('p', { className: 'small muted', text: hiveTxt }));
       var mList = el('div', { className: 'mission-list' });
       missions.forEach(function (m) {
         var idx = Number(m.index) || 1;
@@ -3168,7 +3208,13 @@
       applyPickerStateToBattle(state.battle, 'SM');
       applyPickerStateToBattle(state.battle, 'TYR');
       if (state.campaign && C) {
-        smIds.forEach(function (id) { C.ensureEntry(state.campaign, id, (getDatasheet(id) || {}).name || id); });
+        var _poolSeen = {};
+        smIds.forEach(function (id) {
+          var n = (_poolSeen[id] = (_poolSeen[id] || 0) + 1);
+          var matches = (state.campaign.pool || []).filter(function (e) { return e.datasheetId === id; });
+          if (matches.length >= n) return; // instance existante réutilisée
+          C.ensureEntry(state.campaign, id, (getDatasheet(id) || {}).name || id, 'unit-' + id + '#' + (matches.length + 1));
+        });
         saveCampaign();
       }
       state.screen = 'battle';
@@ -3678,7 +3724,7 @@
               u.enhancement = e;
               u.pointsCost = (Number(u.pointsCost)||0) + (Number(e.cost)||0);
               enhancementsApplied += 1;
-              logEvent(battle, u.name + " reçoit l'amélioration: " + e.name + ' (' + det.name + ').');
+              logEvent(battle, uName(u) + " reçoit l'amélioration: " + e.name + ' (' + det.name + ').');
             }
           });
         });
@@ -3693,7 +3739,7 @@
       var ds = getDatasheet(source.datasheetId);
       (ds && ds.weapons ? ds.weapons : []).forEach(function (w, i) {
         if (w.type !== type) return;
-        choices.push({ value: source.id + ':' + i, source, weapon: w, label: (source.id === unit.id ? '' : source.name + ' — ') + w.name });
+        choices.push({ value: source.id + ':' + i, source, weapon: w, label: (source.id === unit.id ? '' : uName(source) + ' — ') + w.name });
       });
     });
     return choices;
@@ -4152,7 +4198,7 @@
       var mark = el('div', { className: cls });
       mark.style.left = u.pos.x + '%';
       mark.style.top = u.pos.y + '%';
-      mark.title = u.name;
+      mark.title = uName(u);
       mark.dataset.unitId = u.id;
       // icône indicative par type, dans une zone libre collée à l'unité (pas une figurine)
       var iconOff = (iconOffsets && iconOffsets[u.id]) || { dx: 0, dy: 0 };
@@ -4197,7 +4243,7 @@
       });
       board.appendChild(mark);
 
-      var lbl = el('div', { className: 'marker-label', text: shortName(u.name) });
+      var lbl = el('div', { className: 'marker-label', text: shortName(uName(u)) });
       lbl.dataset.unitId = u.id;
       lbl.style.left = u.pos.x + '%';
       lbl.style.top = (u.pos.y + 4) + '%';
@@ -4554,9 +4600,9 @@
       if (u.turn && u.turn.charged) flags.push('A chargé');
       if (u.turn && u.turn.fought) flags.push('A combattu');
       var attachedLeaders = attachedLeadersOf(b, u.id, true);
-      if (attachedLeaders.length) flags.push('Leader : ' + attachedLeaders.map(function (leader) { return leader.name + ' · ' + (leader.woundsRemaining || 0) + '/' + ((leader.modelsStart || 0) * (leader.woundsPerModel || 0)) + ' PV' + (isAlive(leader) ? '' : ' (détruit)'); }).join(', '));
+      if (attachedLeaders.length) flags.push('Leader : ' + attachedLeaders.map(function (leader) { return uName(leader) + ' · ' + (leader.woundsRemaining || 0) + '/' + ((leader.modelsStart || 0) * (leader.woundsPerModel || 0)) + ' PV' + (isAlive(leader) ? '' : ' (détruit)'); }).join(', '));
       if (u.enhancement) flags.push('Amél: ' + u.enhancement.name);
-      var shownName = unitDisplayName(u) || u.name;
+      var shownName = uName(u);
       var displayName = (u.side === 'SM' ? '[SM] ' : '[TYR] ') + shownName + (!alive ? ' (DÉTRUITE)' : '');
       var entry = el('details', { className: 'unit-entry' });
       entry.open = !(state.ui.collapsedUnits && state.ui.collapsedUnits[u.id]);
@@ -4676,7 +4722,7 @@
 
     var smUnits = b.units.filter(function (u) { return u.side === 'SM' && isAlive(u) && !isAttachedLeader(u); });
     var sel = el('select', { className: 'input' });
-    smUnits.forEach(function (u) { sel.appendChild(el('option', { value: u.id, text: u.name + (u.turn._advanceRoll ? ' (avance D6=' + u.turn._advanceRoll + ')' : '') })); });
+    smUnits.forEach(function (u) { sel.appendChild(el('option', { value: u.id, text: uName(u) + (u.turn._advanceRoll ? ' (avance D6=' + u.turn._advanceRoll + ')' : '') })); });
     if (state.ui.selectedUnitId) sel.value = state.ui.selectedUnitId;
     sel.addEventListener('change', function () { state.ui.selectedUnitId = sel.value; state.ui.moveUnitId = sel.value; });
     box.appendChild(field('Unité à déplacer', sel));
@@ -4703,10 +4749,10 @@
     var tyrUnits = b.units.filter(function (u) { return u.side === 'TYR' && isAlive(u) && !isAttachedLeader(u); });
     if (!smUnits.length || !tyrUnits.length) { box.appendChild(el('p', { className: 'small muted', text: 'Aucune cible.' })); return box; }
     var atkSel = el('select', { className: 'input' });
-    smUnits.forEach(function (u) { atkSel.appendChild(el('option', { value: u.id, text: u.name + (u.turn.shot ? ' (a tiré)' : '') })); });
+    smUnits.forEach(function (u) { atkSel.appendChild(el('option', { value: u.id, text: uName(u) + (u.turn.shot ? ' (a tiré)' : '') })); });
     var wepSel = el('select', { className: 'input' });
     var tgtSel = el('select', { className: 'input' });
-    tyrUnits.forEach(function (u) { tgtSel.appendChild(el('option', { value: u.id, text: u.name })); });
+    tyrUnits.forEach(function (u) { tgtSel.appendChild(el('option', { value: u.id, text: uName(u) })); });
     function refreshWeapons() { clear(wepSel); var u=b.units.find(function(x){return x.id===atkSel.value;}); var choices=weaponChoices(u,b,'Ranged'); choices.forEach(function(choice){ wepSel.appendChild(el('option',{value:choice.value,text:choice.label+' ('+choice.weapon.range+', A'+choice.weapon.A+')'})); }); if(!wepSel.firstChild) wepSel.appendChild(el('option',{value:'-1',text:'Aucune arme de tir'})); }
     atkSel.addEventListener('change', refreshWeapons); refreshWeapons();
     box.appendChild(field('Attaquant', atkSel));
@@ -4725,9 +4771,9 @@
     var smUnits = b.units.filter(function (u) { return u.side === 'SM' && isAlive(u) && !isAttachedLeader(u) && E.canCharge(u,b); });
     var tyrUnits = b.units.filter(function (u) { return u.side === 'TYR' && isAlive(u) && !isAttachedLeader(u); });
     if (!smUnits.length || !tyrUnits.length) { box.appendChild(el('p', { className: 'small muted', text: 'Aucune charge possible.' })); return box; }
-    var atkSel = el('select', { className: 'input' }); smUnits.forEach(function (u) { atkSel.appendChild(el('option',{value:u.id,text:u.name})); });
+    var atkSel = el('select', { className: 'input' }); smUnits.forEach(function (u) { atkSel.appendChild(el('option',{value:u.id,text:uName(u)})); });
     var tgtSel = el('select', { className: 'input' });
-    function refreshT() { clear(tgtSel); var a=b.units.find(function(x){return x.id===atkSel.value;}); tyrUnits.forEach(function(u){ tgtSel.appendChild(el('option',{value:u.id,text:u.name+' ('+ (a?distInches(a,u).toFixed(1):'?') +'")'})); }); }
+    function refreshT() { clear(tgtSel); var a=b.units.find(function(x){return x.id===atkSel.value;}); tyrUnits.forEach(function(u){ tgtSel.appendChild(el('option',{value:u.id,text:uName(u)+' ('+ (a?(isFinite(unitEdgeInches(a,u))?unitEdgeInches(a,u).toFixed(1):'?'):'?') +'")'})); }); }
     atkSel.addEventListener('change', refreshT); refreshT();
     box.appendChild(field('Unité', atkSel));
     box.appendChild(field('Cible', tgtSel));
@@ -4740,10 +4786,10 @@
     box.appendChild(el('h3', { text: 'Combat (jets manuels: touche puis blessure)' }));
     var smUnits = b.units.filter(function (u) { return u.side === 'SM' && isAlive(u) && !isAttachedLeader(u) && E.canFight(u,b); });
     if (!smUnits.length) { box.appendChild(el('p', { className: 'small muted', text: 'Aucune unité SM engagée à activer.' })); return box; }
-    var atkSel = el('select', { className: 'input' }); smUnits.forEach(function (u) { atkSel.appendChild(el('option',{value:u.id,text:u.name})); });
+    var atkSel = el('select', { className: 'input' }); smUnits.forEach(function (u) { atkSel.appendChild(el('option',{value:u.id,text:uName(u)})); });
     var wepSel = el('select', { className: 'input' });
     var tgtSel = el('select', { className: 'input' });
-    function refreshT() { clear(tgtSel); var a=b.units.find(function(x){return x.id===atkSel.value;}); var targets=a?E.engagedWith(a,b).filter(isAlive).filter(function(u){return !isAttachedLeader(u);}):[]; targets.forEach(function(u){ tgtSel.appendChild(el('option',{value:u.id,text:u.name})); }); if(!tgtSel.firstChild) tgtSel.appendChild(el('option',{value:'',text:'Aucune cible engagée'})); }
+    function refreshT() { clear(tgtSel); var a=b.units.find(function(x){return x.id===atkSel.value;}); var targets=a?E.engagedWith(a,b).filter(isAlive).filter(function(u){return !isAttachedLeader(u);}):[]; targets.forEach(function(u){ tgtSel.appendChild(el('option',{value:u.id,text:uName(u)})); }); if(!tgtSel.firstChild) tgtSel.appendChild(el('option',{value:'',text:'Aucune cible engagée'})); }
     function refreshWeapons() { clear(wepSel); var a=b.units.find(function(x){return x.id===atkSel.value;}); var choices=weaponChoices(a,b,'Melee'); choices.forEach(function(choice){ wepSel.appendChild(el('option',{value:choice.value,text:choice.label})); }); if(!wepSel.firstChild) wepSel.appendChild(el('option',{value:'-1',text:'Aucune arme de mêlée'})); }
     atkSel.addEventListener('change', function () { refreshT(); refreshWeapons(); }); refreshT(); refreshWeapons();
     box.appendChild(field('Attaquant', atkSel));

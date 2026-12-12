@@ -759,6 +759,94 @@ async function main() {
     dom.window.close();
   });
 
+  await test('hive progression: threat, mutations, reinforcements, old-save normalization', async () => {
+    const C = require(path.join(ROOT, 'src', 'campaign.js'));
+    const camp = C.newCampaign();
+    delete camp.hive.mutations; // simulate an old save
+    camp.hive.threatLevel = 4;
+    const mk = (side, dsId, alive) => ({ side, datasheetId: dsId, name: dsId, woundsRemaining: alive ? 1 : 0, modelsStart: 1, woundsPerModel: 1 });
+    const battle = {
+      missionId: 'm1', round: 3, missionIndex: 1,
+      score: { SM: 30, TYR: 10 },
+      units: [mk('SM', 'sm1', true), mk('TYR', 'tyr1', true), mk('TYR', 'tyr2', false), mk('TYR', 'tyr3', false)]
+    };
+    const summary = C.endMission(camp, battle, { outcome: 'win', objectivesHeld: 1 });
+    assert(summary.hiveThreat === 5, 'threat +1 (win): ' + summary.hiveThreat);
+    assert(Array.isArray(camp.hive.mutations) && camp.hive.mutations.length === 1, 'mutation unlocked at threat 5');
+    assert(camp.hive.reinforcements.length === 2, 'two destroyed datasheets reinforced');
+    assert(camp.hive.reinforcements.every((r) => r.count === 1), 'reinforcement count starts at 1');
+    const battle2 = { missionId: 'm2', round: 2, missionIndex: 2, score: { SM: 10, TYR: 0 }, units: [mk('SM', 'sm1', true), mk('TYR', 'tyr2', false)] };
+    C.endMission(camp, battle2, { outcome: 'win', objectivesHeld: 0 });
+    const r2 = camp.hive.reinforcements.find((r) => r.datasheetId === 'tyr2');
+    assert(r2 && r2.count === 2, 'reinforcement count increments: ' + JSON.stringify(camp.hive.reinforcements));
+    const s3 = C.endMission(camp, battle2, { outcome: 'draw', objectivesHeld: 0 });
+    s3.hiveReinforcements[0].count = 999;
+    assert(camp.hive.reinforcements[0].count !== 999, 'returned reinforcements are copies');
+  });
+
+  await test('engine edge-to-edge distance hook drives engagement checks', async () => {
+    const E = require(path.join(ROOT, 'src', 'engine.js'));
+    const table = { w: 44, h: 30 };
+    const a = { side: 'SM', pos: { x: 50, y: 50 }, woundsRemaining: 2, woundsPerModel: 2, status: 'active' };
+    // 10" de distance centre à centre sur la table 44x30 (1% x = 0.44", 1% y = 0.3")
+    const b = { side: 'TYR', pos: { x: 50 + 10 / 0.44, y: 50 }, woundsRemaining: 2, woundsPerModel: 2, status: 'active' };
+    const battle = { table, units: [a, b] };
+    E.setEdgeDistanceFn(null);
+    assert(!E.isEngaged(a, battle), 'not engaged at 10" center-to-center');
+    E.setEdgeDistanceFn(() => 1.5);
+    assert(E.isEngaged(a, battle), 'engaged when edge distance is 1.5"');
+    assert(E.engagedWith(a, battle).length === 1, 'engagedWith uses the hook');
+    E.setEdgeDistanceFn(null);
+    assert(!E.isEngaged(a, battle), 'hook reset restores center distance');
+    // Géométrie exacte socle-à-socle : jamais plus courte que la vraie distance entre cercles.
+    const two32 = E.minBaseDistance([{ cx: 0, cy: 0, r: 0.63 }], [{ cx: 3, cy: 3, r: 0.63 }]);
+    assert(Math.abs(two32 - (Math.sqrt(18) - 1.26)) < 1e-9, 'exact closest-circle distance, got ' + two32);
+    assert(E.minBaseDistance([{ cx: 0, cy: 0, r: 1 }], [{ cx: 1, cy: 0, r: 1 }]) === 0, 'overlap clamps to 0');
+    assert(E.minBaseDistance([], []) === Infinity, 'no models = Infinity');
+  });
+
+  await test('tyranid AI: charge odds and objective decisions are wired', async () => {
+    const AI = require(path.join(ROOT, 'src', 'ai.js'));
+    assert(Math.abs(AI.chargeChance(7) - 21 / 36) < 1e-9, 'charge 7" = 21/36');
+    assert(AI.chargeChance(2) === 1, 'charge 2" always succeeds');
+    assert(AI.chargeChance(13) === 0, 'charge 13" impossible');
+    const w = {
+      unit: { id: 'u1', x: 0, y: 0, side: 'TYR' }, profile: AI.PROFILES.SWARM, move: 6,
+      canShoot: false, canCharge: false, enemies: [],
+      objectives: [{ id: 'o1', name: 'Obj 1', x: 10, y: 0, holder: 'SM', dist: 5 }],
+      allies: [], synapseNearby: true, difficulty: 'normal', rand: () => 0.99
+    };
+    const dec = AI.decide(w);
+    assert(dec.kind === 'move-objective' && dec.objId === 'o1', 'objective kind matches the app consumer: ' + dec.kind);
+    assert(Array.isArray(dec.candidates) && dec.candidates.length >= 1, 'candidates are explained');
+    const dec2 = AI.decide(Object.assign({}, w, { canCharge: true, enemies: [{ id: 'e1', name: 'Ennemi', x: 1, y: 0, dist: 7, wounds: 5, value: 3, distToFriends: 10 }] }));
+    assert(dec2.profile && dec2.difficulty, 'decision metadata');
+    assert(['charge', 'move-objective', 'hold', 'advance', 'shoot'].indexOf(dec2.kind) !== -1, 'known kind: ' + dec2.kind);
+  });
+
+  await test('campaign pool keeps distinct instances of the same datasheet', async () => {
+    const C = require(path.join(ROOT, 'src', 'campaign.js'));
+    const camp = C.newCampaign();
+    const legacy = C.ensureEntry(camp, 'dsA', 'Unité A');
+    assert(legacy && legacy.instanceId, 'new entry gets an instanceId');
+    delete legacy.instanceId; // simulate a raw pre-migration save entry
+    const adopted = C.ensureEntry(camp, 'dsA', 'Unité A', 'unit-dsA#1');
+    assert(adopted === legacy && adopted.instanceId === 'unit-dsA#1', 'legacy entry adopted, not duplicated');
+    const second = C.ensureEntry(camp, 'dsA', 'Unité A', 'unit-dsA#2');
+    assert(second !== legacy, 'second instance is a distinct entry');
+    assert(camp.pool.filter((e) => e.datasheetId === 'dsA').length === 2, 'two pool entries');
+    C.gainXp(camp, 'dsA', 10, 'test', 'unit-dsA#2');
+    assert((C.entryOf(camp, 'dsA', 'unit-dsA#2') || {}).xp === 10, 'XP credited to the right instance');
+    assert((C.entryOf(camp, 'dsA', 'unit-dsA#1') || {}).xp === 0, 'other instance untouched');
+    // Fin de mission : deux unités du même datasheet avec poolInstanceId distincts.
+    const mk = (inst) => ({ side: 'SM', datasheetId: 'dsA', name: 'Unité A', poolInstanceId: inst, woundsRemaining: 2, modelsStart: 1, woundsPerModel: 2 });
+    const battle = { missionId: 'm1', round: 3, missionIndex: 1, score: { SM: 20, TYR: 5 }, units: [mk('unit-dsA#1'), mk('unit-dsA#2')] };
+    C.endMission(camp, battle, { outcome: 'win', objectivesHeld: 0 });
+    const x1 = (C.entryOf(camp, 'dsA', 'unit-dsA#1') || {}).xp || 0;
+    const x2 = (C.entryOf(camp, 'dsA', 'unit-dsA#2') || {}).xp || 0;
+    assert(x1 > 0 && x2 > x1, 'endMission credits each instance: ' + x1 + '/' + x2);
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed > 0 ? 1 : 0);
 }

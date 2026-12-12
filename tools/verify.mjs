@@ -73,10 +73,12 @@ async function main() {
   const styles = await readText('src/styles.css');
   const engine = await readText('src/engine.js');
   const app = await readText('src/app.js');
+  const ai = await readText('src/ai.js');
+  const campaign = await readText('src/campaign.js');
   const appCode = `${engine}
 ${await readText('src/terrain.js')}
-${await readText('src/ai.js')}
-${await readText('src/campaign.js')}
+${ai}
+${campaign}
 ${app}`;
 
   // rules
@@ -178,6 +180,14 @@ ${app}`;
   ok('map lock allows page scrolling', styles.includes('.board-viewport.map-locked') && styles.includes('touch-action: pan-y'));
   ok('charge roll present', (app.includes('startPlayerCharge') || app.includes('doPlayerCharge')) && app.includes('2D6'));
   ok('fight present', (app.includes('startPlayerAttack') || app.includes('doPlayerFight')) && app.includes('fight'));
+
+  // distances socle-à-socle + IA tactique + ruche
+  ok('edge-to-edge distance hook', engine.includes('setEdgeDistanceFn') && engine.includes('minBaseDistance') && app.includes('E.setEdgeDistanceFn(') && app.includes('unitEdgeInches('));
+  ok('exact closest-base geometry', app.includes('E.minBaseDistance(unitModelsForEdge') && !app.includes('fa.halfW + fb.halfW'));
+  ok('charge odds exact', ai.includes('function chargeChance') && ai.includes('ok / 36'));
+  ok('AI objective kind matches app consumer', ai.includes("kind: 'move-objective'") && app.includes("decision.kind === 'move-objective'"));
+  ok('hive mutations normalized in saves', app.includes('c.hive.mutations = Array.isArray') && campaign.includes('hive.mutations'));
+  ok('hive reinforcements accumulate counts', campaign.includes('existing.count'));
 
   // manifest / sw
   ok('manifest name', manifest.name === 'FLAME BEARERS — HIVE MIND');
