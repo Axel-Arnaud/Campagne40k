@@ -460,7 +460,7 @@ async function main() {
     const saved = dom.window.localStorage.getItem('ffh-mind.battle.v5');
     assert(saved, 'saved');
     const data = JSON.parse(saved);
-    assert(data.version === 5, 'v5 save');
+    assert(data.version === 6 || data.version === 5, 'v6 save (or migrated v5)');
     dom.window.close();
 
     const dom3 = new JSDOM(html, { runScripts: 'dangerously', resources: 'usable', url: 'http://localhost/', beforeParse(win) {

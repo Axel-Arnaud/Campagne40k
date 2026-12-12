@@ -56,17 +56,18 @@
 
   function newCampaign() {
     return {
-      version: 1,
+      version: 2,
       campaignId: 'ruche-de-cendre',
       missionIndex: 1,
       requisition: 0,
       results: {},
-      pool: []
+      pool: [],
+      hive: { threatLevel: 0, adaptations: [], losses: 0, survivors: 0, reinforcements: [], history: [] }
     };
   }
 
   function isCampaign(data) {
-    return !!data && typeof data === 'object' && data.version === 1 && Array.isArray(data.pool);
+    return !!data && typeof data === 'object' && (data.version === 1 || data.version === 2) && Array.isArray(data.pool);
   }
 
   function entryOf(camp, datasheetId) {
@@ -130,6 +131,15 @@
    * @param {object} opts { outcome:'win'|'loss'|'draw', objectivesHeld:number }
    * @returns {object} résumé { outcome, xpTotal, requisitionGained, missionIndex, nextUnlocked }
    */
+  function ensureHive(camp) {
+    if (!camp.hive || typeof camp.hive !== 'object') camp.hive = { threatLevel: 0, adaptations: [], losses: 0, survivors: 0, reinforcements: [], history: [] };
+    camp.hive.threatLevel = Math.max(0, Math.min(10, Number(camp.hive.threatLevel) || 0));
+    if (!Array.isArray(camp.hive.adaptations)) camp.hive.adaptations = [];
+    if (!Array.isArray(camp.hive.history)) camp.hive.history = [];
+    if (!Array.isArray(camp.hive.reinforcements)) camp.hive.reinforcements = [];
+    return camp.hive;
+  }
+
   function endMission(camp, battle, opts) {
     var o = opts || {};
     var outcome = o.outcome || 'draw';
@@ -137,9 +147,12 @@
     var rewards = battle._missionRewards || null;
     var xpTotal = 0;
     var rankedUps = [];
+    var hive = ensureHive(camp);
 
     var smUnits = (battle.units || []).filter(function (u) { return u.side === 'SM'; });
     var aliveSM = smUnits.filter(function (u) { return u.woundsRemaining > 0; });
+    var tyrUnits = (battle.units || []).filter(function (u) { return u.side === 'TYR'; });
+    var aliveTYR = tyrUnits.filter(function (u) { return u.woundsRemaining > 0; });
     var objectivesHeld = Number(o.objectivesHeld) || 0;
 
     // 1) XP de survie (+XP.survive) pour chaque unité SM vivante ; marquage pertes
@@ -221,6 +234,24 @@
       });
     }
 
+    // Hive Mind (progression visible, sans bonus caché aux dés)
+    var hive = ensureHive(camp);
+    var aliveTYRCount = (battle.units || []).filter(function (u) { return u.side === 'TYR' && u.woundsRemaining > 0; }).length;
+    var tyrCount = (battle.units || []).filter(function (u) { return u.side === 'TYR'; }).length;
+    hive.losses = (hive.losses || 0) + (tyrCount - aliveTYRCount);
+    hive.survivors = aliveTYRCount;
+    var threatDelta = (outcome === 'win') ? 1 : (outcome === 'loss' ? -1 : 0);
+    if (aliveTYRCount > 0 && aliveTYRCount >= Math.ceil(Math.max(1, tyrCount) / 2)) threatDelta += 1;
+    hive.threatLevel = Math.max(0, Math.min(10, (hive.threatLevel || 0) + threatDelta));
+    var adaptation = null;
+    if (outcome === 'win' && hive.threatLevel >= 2) adaptation = 'La Ruche apprend : priorité aux cibles isolées/objectifs.';
+    if (outcome === 'loss' && hive.threatLevel >= 4) adaptation = 'La Ruche devient agressive : pression coordonnée accrue.';
+    if (adaptation && hive.adaptations.indexOf(adaptation) === -1) hive.adaptations.push(adaptation);
+    hive.history.push({ missionId: missionId, outcome: outcome, round: battle.round, threatLevel: hive.threatLevel, adaptation: adaptation, at: Date.now() });
+    if (hive.history.length > 20) hive.history = hive.history.slice(hive.history.length - 20);
+    camp.results = camp.results || {};
+    if (camp.results[missionId]) camp.results[missionId].threatLevel = hive.threatLevel;
+
     return {
       outcome: outcome,
       xpTotal: xpTotal,
@@ -228,7 +259,9 @@
       requisitionTotal: camp.requisition,
       missionIndex: missionIndex,
       nextUnlocked: camp.missionIndex,
-      rankedUps: rankedUps
+      rankedUps: rankedUps,
+      hiveThreat: (camp.hive && camp.hive.threatLevel) || 0,
+      hiveAdaptation: (camp.hive && camp.hive.adaptations && camp.hive.adaptations[camp.hive.adaptations.length - 1]) || null
     };
   }
 

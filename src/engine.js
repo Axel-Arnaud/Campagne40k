@@ -65,20 +65,29 @@
    */
   function evalDiceExpression(expr, battle) {
     if (expr === null || expr === undefined || expr === '') return 1;
-    var s = String(expr).trim().toUpperCase();
+    var raw = String(expr).trim();
+    if (raw === '') {
+      throw new Error('Expression de dé invalide: "' + String(expr) + '"');
+    }
+    var s = raw.toUpperCase();
     if (s === '-' || s === 'X') return 1;
     var n = Number(s);
     if (isFinite(n)) return n;
     var m = s.match(/^(\d*)D(\d+)(?:\s*([+-])\s*(\d+))?$/);
-    if (!m) return 1;
+    if (!m) {
+      throw new Error('Expression de dé invalide: "' + String(expr) + '"');
+    }
     var count = m[1] === '' ? 1 : parseInt(m[1], 10);
-    var sides = parseInt(m[2], 10) || 6;
+    var sides = parseInt(m[2], 10);
     var mod = m[4] ? parseInt(m[4], 10) : 0;
     if (m[3] === '-') mod = -mod;
+    if (!isFinite(count) || count < 0 || count > 100 || !isFinite(sides) || sides <= 0 || sides > 1000 || !isFinite(mod)) {
+      throw new Error('Expression de dé invalide: "' + String(expr) + '"');
+    }
     var total = 0;
     for (var i = 0; i < count; i++) total += rollDn(battle, sides);
     total += mod;
-    return Math.max(1, total); // Damage/Attacks ≥ 1 pour une arme qui touche
+    return Math.max(1, total); // Damage/Attacks >= 1 pour une arme qui touche
   }
 
   function rollDice(battle, count) {

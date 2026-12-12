@@ -120,80 +120,73 @@
    * @returns {object} {kind, targetId, objId, reason, score, profile}
    */
   function decide(w) {
-    var prof = PROFILES[w.profile] || PROFILES.SWARM;
-    var rand = typeof w.rand === 'function' ? w.rand : function () { return 0.5; };
+    var prof = w.profile || PROFILES.SWARM;
     var cands = [];
-    var enemies = w.enemies || [];
-    var objectives = w.objectives || [];
-    var unit = w.unit;
+    var move = w.move || 6;
+    var diff = String(w.difficulty || 'normal');
+    var diffMul = diff === 'easy' ? 0.85 : (diff === 'hard' ? 1.1 : (diff === 'implacable' ? 1.2 : 1));
+    var noise = diff === 'easy' ? 0.22 : (diff === 'hard' ? 0.08 : (diff === 'implacable' ? 0.04 : 0.12));
 
-    // --- tir ---
-    if (w.canShoot && !prof.noShoot && prof.shootWeight > 0) {
-      var shooters = enemies.filter(function (e) { return e.hasLoS && e.inRange; });
-      shooters.forEach(function (e) {
+    // Tir : cible visible à portée, prioriser selon le profil
+    if (w.canShoot) {
+      for (var i = 0; i < w.enemies.length; i += 1) {
+        var e = w.enemies[i];
+        if (!e.hasLoS || !e.inRange) continue;
         var score = prof.shootWeight * (1 + (1 - Math.min(1, (e.wounds || 1) / 10)));
         if (prof.prefer === 'threat') score *= (1 + (e.value || 1) / 10);
-        cands.push({ kind: 'shoot', targetId: e.id, score: score, reason: 'Cible visible à portée (' + (e.dist !== undefined ? e.dist.toFixed(1) : '?') + '").' });
-      });
+        cands.push({ kind: 'shoot', targetId: e.id, score: score * diffMul, reason: 'Cible visible à portée (' + (e.dist !== undefined ? e.dist.toFixed(1) : '?') + '", valeur ' + (e.value || 0) + ').' });
+      }
     }
 
-    // --- charge ---
-    if (w.canCharge && !w.engaged) {
-      enemies.forEach(function (e) {
-        var d = dist(unit, e);
-        if (d > 12 || d <= 1) return;
-        var score = prof.aggression * (1 + (prof.chargeThreshold - Math.min(prof.chargeThreshold, d)) / 12);
-        if (prof.prefer === 'isolated' && (e.distToFriends || 0) > 9) score *= 1.5;
-        if (prof.prefer === 'threat') score *= (1 + (e.value || 1) / 8);
-        if (prof.prefer === 'nearest') score *= 1.2;
-        cands.push({ kind: 'charge', targetId: e.id, score: score, reason: 'Ennemi à ' + d.toFixed(1) + '" (charge possible).' });
-      });
+    // Charge : si le profil l'aime et qu'une cible est atteignable
+    if (w.canCharge) {
+      for (var j = 0; j < w.enemies.length; j += 1) {
+        var ce = w.enemies[j];
+        var d = ce.dist;
+        if (d <= 1.5 || d > 12) continue; // trop proche (déjà engagé) ou trop loin
+        var cscore = prof.aggression * (1 + (prof.chargeThreshold - Math.min(prof.chargeThreshold, d)) / 12);
+        if (prof.prefer === 'isolated' && (ce.distToFriends || 0) > 9) cscore *= 1.5;
+        if (prof.prefer === 'threat') cscore *= (1 + (ce.value || 1) / 8);
+        if (prof.prefer === 'nearest') cscore *= 1.2;
+        cands.push({ kind: 'charge', targetId: ce.id, score: cscore * diffMul, reason: 'Charge possible sur ' + (ce.name || 'cible') + ' à ' + d.toFixed(1) + '".' });
+      }
     }
 
-    // --- mouvement vers un objectif ---
-    if (objectives.length && w.move > 0) {
-      objectives.forEach(function (o) {
-        var score = prof.objectiveWeight * (o.holder === unit.side ? 0.35 : 1) * (1 + 1 / (1 + o.dist));
-        if (o.dist > (w.move || 0) * 3) score *= 0.6;
-        cands.push({ kind: 'move-objective', objId: o.id, score: score, reason: 'Objectif ' + (o.name || o.id) + ' à ' + o.dist.toFixed(1) + '".' });
-      });
+    // Avancer vers objectif (si profil pas purement gunline)
+    if (prof.objectiveWeight > 0 && w.objectives && w.objectives.length) {
+      var bestO = null;
+      for (var k = 0; k < w.objectives.length; k += 1) {
+        var o = w.objectives[k];
+        var oscore = prof.objectiveWeight * (o.holder === unitSide(w) ? 0.35 : 1) * (1 + 1 / (1 + o.dist));
+        if (o.dist > (w.move || 6) * 2) oscore *= 0.8;
+        if (!bestO || oscore > bestO.score) bestO = { kind: 'objective', objId: o.id, score: oscore * diffMul, reason: 'Progression vers objectif ' + o.name + ' (' + o.dist.toFixed(1) + '").' };
+      }
+      if (bestO) cands.push(bestO);
     }
 
-    // --- mouvement vers l'ennemi ---
-    if (enemies.length && w.move > 0) {
-      enemies.forEach(function (e) {
-        var d = dist(unit, e);
-        var score = prof.aggression * (1 + 1 / (1 + d));
-        if (prof.prefer === 'isolated' && (e.distToFriends || 0) > 9) score *= 1.6;
-        if (prof.prefer === 'threat') score *= (1 + (e.value || 1) / 8);
-        if (prof.prefer === 'ranged') score *= 0.7;
-        cands.push({ kind: 'advance-enemy', targetId: e.id, score: score, reason: 'Rapprochement de ' + (e.name || 'la cible') + ' (' + d.toFixed(1) + '").' });
-      });
+    // Avancer vers l'ennemi (agressif / mêlée)
+    if (prof.aggression > 0.6 && w.enemies.length) {
+      var near = nearest(w.unit, w.enemies);
+      if (near && near.dist > 2) {
+        cands.push({ kind: 'advance', targetId: near.id, score: prof.aggression * 0.9 * diffMul, reason: 'Progression vers l\'ennemi le plus proche (' + near.dist.toFixed(1) + '").' });
+      }
     }
 
-    // --- synthapse : rester près des alliés ---
-    if (prof.stayNearAllies && (w.allies || []).length && w.move > 0) {
-      var far = (w.allies || []).some(function (a) { return dist(unit, a) > prof.stayNearAllies + 3; });
-      if (far) cands.push({ kind: 'hold', score: 0.9, reason: 'Reste dans la portée de synthapse (≤ ' + prof.stayNearAllies + '").' });
-    }
+    // Tenir position (tir pur / appui)
+    cands.push({ kind: 'hold', score: (prof.holdWeight + (w.canShoot ? 0.1 : 0.4)) * (diff === 'easy' ? 1.1 : 1), reason: 'Position conservée (tir/appui).' });
 
-    if (!cands.length) cands.push({ kind: 'hold', score: 0.1, reason: 'Aucune action utile.' });
-
-    cands.sort(function (a, b) {
-      if (Math.abs(b.score - a.score) > 1e-6) return b.score - a.score;
-      return rand() - 0.5; // égalité : tirage contrôlé et enregistré
-    });
+    cands.sort(function (a, b) { return b.score - a.score; });
     var best = cands[0];
+    // bruit contrôlé selon difficulté (aucun modif de dés)
+    if (cands.length > 1 && w.rand && w.rand() < noise && cands[1].score > best.score * 0.85) {
+      best = cands[1];
+      best.reason += ' (variante tactique)';
+    }
     best.profile = prof.id;
-    best.profileName = prof.name;
-    best.desc = prof.desc;
+    best.difficulty = diff;
     return best;
   }
 
-  /**
-   * Chemin vers un point (contourne le terrain). Renvoie la liste des
-   * points intermédiaires en pouces (vide = chemin direct).
-   */
   function pathToward(from, to, table, terrain, opts) {
     var o = opts || {};
     var blocked = Terrain.movementBlocked(from, to, terrain, { flying: o.flying });

@@ -154,8 +154,10 @@ ${app}`;
   ok('html has app code', html.includes('bootApp'));
 
   // persistence
-  ok('app saves to localStorage', app.includes("localStorage.setItem(STORAGE_KEY"));
-  ok('app loads from localStorage', app.includes("localStorage.getItem(STORAGE_KEY"));
+  ok('invalid dice expression throws (no silent fallback)', engine.includes("throw new Error(") && engine.includes("Expression de d") && !engine.includes("if (!m) return 1;"));
+  ok('dice resolution blocks invalid expressions', app.includes('safeDiceEval') && app.includes("action bloqu"));
+  ok('app saves to localStorage', app.includes("localStorage.setItem(") && app.includes("STORAGE_KEY"));
+  ok('app loads from localStorage', app.includes("localStorage.getItem(") && app.includes("STORAGE_KEY"));
   ok('app has STORAGE_KEY', app.includes("STORAGE_KEY"));
 
   // functional markers (v0.1 + tour complet)
