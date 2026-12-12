@@ -75,16 +75,20 @@
     // priorité à l'instance exacte (plusieurs unités du même datasheet)
     if (instanceId) {
       for (var k = 0; k < camp.pool.length; k += 1) {
-        if (camp.pool[k].instanceId === instanceId) return camp.pool[k];
+        if (camp.pool[k].instanceId === instanceId && camp.pool[k].datasheetId === datasheetId) return camp.pool[k];
+      }
+      for (var k2 = 0; k2 < camp.pool.length; k2 += 1) {
+        if (camp.pool[k2].instanceId === instanceId) return camp.pool[k2];
       }
     }
     var legacy = null;
+    var first = null;
     for (var i = 0; i < camp.pool.length; i += 1) {
       if (camp.pool[i].datasheetId !== datasheetId) continue;
-      if (!camp.pool[i].instanceId) legacy = camp.pool[i];
-      if (!instanceId) return camp.pool[i];
+      if (!first) first = camp.pool[i];
+      if (!legacy && !camp.pool[i].instanceId) legacy = camp.pool[i];
     }
-    return legacy;
+    return instanceId ? legacy : first;
   }
 
   function ensureEntry(camp, datasheetId, name, instanceId) {
@@ -118,6 +122,7 @@
    */
   function gainXp(camp, datasheetId, amount, reason, instanceId) {
     var e = ensureEntry(camp, datasheetId, null, instanceId);
+    if (!e) return { xp: 0, before: RANKS[0].name, after: RANKS[0].name, rankedUp: false, reason: reason || '' };
     var before = rankOf(e.xp);
     e.xp = Math.max(0, e.xp + (Number(amount) || 0));
     if (reason) e.lastReason = reason;

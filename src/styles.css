@@ -570,3 +570,6 @@ p { margin: 8px 0; }
   .header-actions { width: 100%; }
   .app-header .app-fullscreen-btn { padding: 6px 10px; }
 }
+.log-reasoning { margin-top: 4px; }
+.log-reasoning summary { cursor: pointer; color: var(--muted); }
+.log-reasoning > div { padding-left: 12px; }

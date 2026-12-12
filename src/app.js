@@ -1064,8 +1064,10 @@
     };
   }
 
-  function logEvent(battle, text) {
-    battle.log.unshift({ t: nowText(), text: String(text) });
+  function logEvent(battle, text, meta) {
+    var entry = { t: nowText(), text: String(text) };
+    if (meta && typeof meta === 'object') entry.meta = meta;
+    battle.log.unshift(entry);
     if (battle.log.length > 200) battle.log.length = 200;
   }
 
@@ -2462,7 +2464,7 @@
     if (!decision || decision.kind === 'hold' || decision.kind === 'shoot') {
       unit.turn.moved = true;
       unit.turn.action = 'hold';
-      logEvent(battle, uName(unit) + ' : ' + (decision && decision.reason ? decision.reason : 'tient la position.') + ' [' + prof.name + ', diff=' + ((decision && decision.difficulty) || (battle.difficulty||'normal')) + ', score=' + ((decision && decision.score!==undefined)?Number(decision.score).toFixed(2):'?') + ']');
+      logEvent(battle, uName(unit) + ' : ' + (decision && decision.reason ? decision.reason : 'tient la position.') + ' [' + prof.name + ', diff=' + ((decision && decision.difficulty) || (battle.difficulty||'normal')) + ', score=' + ((decision && decision.score!==undefined)?Number(decision.score).toFixed(2):'?') + ']', decision ? { kind: decision.kind, profile: decision.profile, difficulty: decision.difficulty, score: decision.score, candidates: decision.candidates } : null);
       return;
     }
 
@@ -2553,7 +2555,7 @@
       dist: movedTotal, mode: advance ? 'advance' : 'move'
     });
     var why = decision.reason ? ' ' + decision.reason : '';
-    logEvent(battle, uName(unit) + ' [' + prof.name + '] : ' + (advance ? 'Avance' : 'Mouvement') + ' de ' + movedTotal.toFixed(1) + '"' + (advance ? ' (D6=' + advanceRoll + ')' : '') + '.' + why);
+    logEvent(battle, uName(unit) + ' [' + prof.name + '] : ' + (advance ? 'Avance' : 'Mouvement') + ' de ' + movedTotal.toFixed(1) + '"' + (advance ? ' (D6=' + advanceRoll + ')' : '') + '.' + why, decision ? { kind: decision.kind, profile: decision.profile, difficulty: decision.difficulty, score: decision.score, candidates: decision.candidates } : null);
   }
 
   function tyrAutoAttack(battle, attacker, target, weapon) {
@@ -4864,7 +4866,17 @@
     card.appendChild(el('h2', { text: 'Journal' }));
     var log = el('div', { className: 'log' });
     (b.log || []).slice(0, 50).forEach(function (entry) {
-      log.appendChild(el('div', { className: 'log-entry' }, [el('span', { className: 'log-time', text: entry.t }), el('span', { className: 'log-text', text: entry.text })]));
+      var row = el('div', { className: 'log-entry' }, [el('span', { className: 'log-time', text: entry.t }), el('span', { className: 'log-text', text: entry.text })]);
+      var cands = entry.meta && Array.isArray(entry.meta.candidates) ? entry.meta.candidates : null;
+      if (cands && cands.length) {
+        var det = el('details', { className: 'log-reasoning' });
+        det.appendChild(el('summary', { className: 'small muted', text: 'Raisonnement IA' }));
+        cands.forEach(function (c) {
+          det.appendChild(el('div', { className: 'small muted', text: '• ' + String(c.kind || '?') + ' (' + (Number(c.score) || 0).toFixed(2) + ') ' + String(c.reason || '') }));
+        });
+        row.appendChild(det);
+      }
+      log.appendChild(row);
     });
     card.appendChild(log);
     return card;
