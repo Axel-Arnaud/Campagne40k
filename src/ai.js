@@ -24,42 +24,42 @@
 
   var PROFILES = {
     SWARM: {
-      id: 'SWARM', name: 'Essaim (SWARM)', aggression: 1.25, shootWeight: 0.35, chargeThreshold: 14,
+      id: 'SWARM', name: 'Essaim (SWARM)', aggression: 1.25, shootWeight: 0.35, chargeThreshold: 14, holdWeight: 0.15,
       objectiveWeight: 0.8, prefer: 'nearest',
       desc: 'Assaut rapide : charge l\'ennemi le plus proche, presse les objectifs.'
     },
     GUN: {
-      id: 'GUN', name: 'Tir (GUN)', aggression: 0.5, shootWeight: 2.2, chargeThreshold: 5,
+      id: 'GUN', name: 'Tir (GUN)', aggression: 0.5, shootWeight: 2.2, chargeThreshold: 5, holdWeight: 0.7,
       objectiveWeight: 1.1, prefer: 'ranged',
       desc: 'Harcellement : cherche portée et ligne de vue, reste à distance, prend l\'objectif.'
     },
     SYNAPSE: {
-      id: 'SYNAPSE', name: 'Synapse (SYNAPSE)', aggression: 0.9, shootWeight: 1.5, chargeThreshold: 10,
+      id: 'SYNAPSE', name: 'Synapse (SYNAPSE)', aggression: 0.9, shootWeight: 1.5, chargeThreshold: 10, holdWeight: 0.45,
       objectiveWeight: 1.0, prefer: 'support', stayNearAllies: 6,
       desc: 'Relais neurologique : reste à moins de 6" de ses troupes, tire et soutient.'
     },
     MONSTER: {
-      id: 'MONSTER', name: 'Monstre (MONSTER)', aggression: 1.6, shootWeight: 1.0, chargeThreshold: 18,
+      id: 'MONSTER', name: 'Monstre (MONSTER)', aggression: 1.6, shootWeight: 1.0, chargeThreshold: 18, holdWeight: 0.2,
       objectiveWeight: 0.7, prefer: 'threat',
       desc: 'Destruction : avance vers la menace la plus grande et charge.'
     },
     FLYER: {
-      id: 'FLYER', name: 'Ailé (FLYER)', aggression: 1.1, shootWeight: 1.8, chargeThreshold: 12,
+      id: 'FLYER', name: 'Ailé (FLYER)', aggression: 1.1, shootWeight: 1.8, chargeThreshold: 12, holdWeight: 0.3,
       objectiveWeight: 1.2, prefer: 'flank', flying: true,
       desc: 'Vol : ignore le terrain pour le mouvement, flanque et tire.'
     },
     SPORE: {
-      id: 'SPORE', name: 'Spore (SPORE)', aggression: 2.0, shootWeight: 0, chargeThreshold: 99,
+      id: 'SPORE', name: 'Spore (SPORE)', aggression: 2.0, shootWeight: 0, chargeThreshold: 99, holdWeight: 0.05,
       objectiveWeight: 0.2, prefer: 'nearest', noShoot: true, suicidal: true,
       desc: 'Spore volatile : dérive vers l\'ennemi le plus proche et explose au contact.'
     },
     AMBUSH: {
-      id: 'AMBUSH', name: 'Embuscade (AMBUSH)', aggression: 1.35, shootWeight: 0.6, chargeThreshold: 16,
+      id: 'AMBUSH', name: 'Embuscade (AMBUSH)', aggression: 1.35, shootWeight: 0.6, chargeThreshold: 16, holdWeight: 0.2,
       objectiveWeight: 0.9, prefer: 'isolated',
       desc: 'Traque : cible l\'ennemi isolé le plus fragile, profite du couvert.'
     },
     SUPPORT: {
-      id: 'SUPPORT', name: 'Appui (SUPPORT)', aggression: 0.4, shootWeight: 1.4, chargeThreshold: 6,
+      id: 'SUPPORT', name: 'Appui (SUPPORT)', aggression: 0.4, shootWeight: 1.4, chargeThreshold: 6, holdWeight: 0.85,
       objectiveWeight: 1.3, prefer: 'hold', stayNearAllies: 8,
       desc: 'Appui : tient l\'objectif et reste près des organismes amis.'
     }
@@ -148,8 +148,9 @@
     // Synergie : une unité dans une bulle Synapse est plus fiable (préférence tactique, pas de bonus aux dés).
     var synapseBonus = w.synapseNearby ? 1.15 : 1;
 
+    var chargeOnly = !!w.chargeOnly;
     // Tir : cible visible à portée, prioriser selon le profil
-    if (w.canShoot) {
+    if (!chargeOnly && w.canShoot) {
       for (var i = 0; i < w.enemies.length; i += 1) {
         var e = w.enemies[i];
         if (!e.hasLoS || !e.inRange) continue;
@@ -180,7 +181,7 @@
     }
 
     // Avancer vers objectif (kind attendu par l\'app : move-objective)
-    if (prof.objectiveWeight > 0 && w.objectives && w.objectives.length) {
+    if (!chargeOnly && prof.objectiveWeight > 0 && w.objectives && w.objectives.length) {
       var bestO = null;
       for (var k = 0; k < w.objectives.length; k += 1) {
         var o = w.objectives[k];
@@ -199,21 +200,24 @@
       if (bestO) cands.push(bestO);
     }
 
-    // Avancer vers l\'ennemi (agressif / mêlée)
-    if (prof.aggression > 0.6 && w.enemies.length) {
+    // Avancer vers l\'ennemi (agressif / mêlée) ou chercher la portée (unités de tir hors portée).
+    var anyShootable = (w.enemies || []).some(function (e) { return e.hasLoS && e.inRange; });
+    if (!chargeOnly && w.enemies.length && (prof.aggression > 0.6 || !anyShootable)) {
       var near = nearest(w.enemies, w.unit);
       if (near && near.dist > 2) {
         var advScore = prof.aggression * 0.9 * synapseBonus * (near.dist <= move ? 1.15 : 1);
+        if (!anyShootable && prof.shootWeight >= 1) advScore += prof.shootWeight * 0.7; // entrer dans la portée de tir
         cands.push({ kind: 'advance', targetId: near.item.id, score: advScore * diffMul, reason: 'Progression vers l\'ennemi le plus proche (' + near.dist.toFixed(1) + '").' });
       }
     }
 
-    // Tenir position (tir pur / appui)
-    cands.push({ kind: 'hold', score: (prof.holdWeight + (w.canShoot ? 0.1 : 0.4)) * (diff === 'easy' ? 1.1 : 1), reason: 'Position conservée (tir/appui).' });
+    // Tenir position (tir pur / appui) — holdWeight fini par profil, jamais NaN.
+    var holdBase = isFinite(Number(prof.holdWeight)) ? Number(prof.holdWeight) : 0.3;
+    cands.push({ kind: 'hold', score: (holdBase + (w.canShoot ? 0.1 : 0)) * (diff === 'easy' ? 1.1 : 1), reason: 'Position conservée (tir/appui).' });
 
-    // Tri déterministe : score desc, puis ordre d\'émission stable.
-    cands.forEach(function (c, idx) { c._idx = idx; });
-    cands.sort(function (a, b) { return (b.score - a.score) || (a._idx - b._idx); });
+    // Tri déterministe : score desc, puis ordre d\'émission stable. Scores non finis ramenés à 0.
+    cands.forEach(function (c, idx) { c._idx = idx; if (!isFinite(c.score)) c.score = 0; });
+    cands.sort(function (a, b) { var d = b.score - a.score; return (isFinite(d) && d !== 0) ? d : (a._idx - b._idx); });
     var best = cands[0];
     // bruit contrôlé selon difficulté (aucun modif de dés)
     if (cands.length > 1 && w.rand && w.rand() < noise && cands[1].score > best.score * 0.85) {

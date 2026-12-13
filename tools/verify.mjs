@@ -96,6 +96,16 @@ ${app}`;
       return true;
     });
   }));
+  ok('selectable datasheets have a positive unit cost', (rules.datasheets || []).filter((d) => d.faction === 'SM' || d.faction === 'TYR' || d.id === '000000856').every((ds) => (ds.costOptions || []).some((o) => Number(o.cost) > 0)));
+  ok('app cost lookup uses costOptions (not legacy ds.costs)', app.includes('ds.costOptions') && app.includes('enhancementPoints('));
+  ok('AI profiles define finite holdWeight', ai.includes('holdWeight:') && !ai.includes('prof.holdWeight +'));
+  ok('overrides leaders include Leader and Support mappings', (() => {
+    const byId = new Map((rules.datasheets || []).map((d) => [String(d.id), d]));
+    const leaders = (overrides.leaders || []);
+    const hasLeader = leaders.some((m) => { const d = byId.get(String(m.leaderId)); return d && (d.abilities || []).some((a) => a.name === 'Leader'); });
+    const hasSupport = leaders.some((m) => { const d = byId.get(String(m.leaderId)); return d && (d.abilities || []).some((a) => a.name === 'Support'); });
+    return hasLeader && hasSupport;
+  })());
   ok('sourceVersion present', typeof rules.meta.sourceVersion === 'string' && rules.meta.sourceVersion.length > 0);
   ok('missions present', Array.isArray(rules.missions) && rules.missions.length >= 1);
   ok('mission 1 exists', (rules.missions || []).some((m) => m.id === 'm1'));

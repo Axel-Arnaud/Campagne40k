@@ -376,7 +376,8 @@ function buildRules(files, missionsDoc) {
 function extractLeaderAttachments(files, rules) {
   const datasheets = (rules && rules.datasheets) || [];
   const ids = new Set(datasheets.map((d) => String(d.id)));
-  const leaderCapable = new Set(datasheets.filter((d) => (d.abilities || []).some((a) => a.name === 'Leader')).map((d) => String(d.id)));
+  // 11e : Leader ET Support s'attachent à un garde du corps (Datasheets_leader.csv).
+  const leaderCapable = new Set(datasheets.filter((d) => (d.abilities || []).some((a) => a.name === 'Leader' || a.name === 'Support')).map((d) => String(d.id)));
   const source = files && files.get ? (files.get('Datasheets_leader.csv') || {}) : {};
   const rows = source.text ? toRecords(source.text) : [];
   const out = [];
@@ -385,7 +386,7 @@ function extractLeaderAttachments(files, rules) {
     const leaderId = String(row.leader_id || '').trim();
     const attachedId = String(row.attached_id || '').trim();
     if (!leaderId || !attachedId || !ids.has(leaderId) || !ids.has(attachedId)) continue;
-    if (!leaderCapable.has(leaderId)) continue; // LEADER uniquement, pas SUPPORT
+    if (!leaderCapable.has(leaderId)) continue; // Leader ou Support uniquement
     const key = leaderId + '->' + attachedId;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -418,7 +419,7 @@ async function main() {
       { id: '0003', abilities: [{ name: 'Support' }] }, { id: '0004', abilities: [] }
     ] };
     const sampleLeaders = extractLeaderAttachments(leaderSampleFiles, leaderSampleRules);
-    if (sampleLeaders.length !== 1 || sampleLeaders[0].leaderId !== '0001' || sampleLeaders[0].attachedId !== '0002') throw new Error('LEADER extraction failed (or SUPPORT included)');
+    if (sampleLeaders.length !== 2 || !sampleLeaders.some((m) => m.leaderId === '0001' && m.attachedId === '0002') || !sampleLeaders.some((m) => m.leaderId === '0003' && m.attachedId === '0004')) throw new Error('LEADER+SUPPORT extraction failed');
     const missionsDoc = JSON.parse(await readFile(path.join(ROOT, 'data', 'missions.json'), 'utf8'));
     if (!Array.isArray(missionsDoc.missions) || missionsDoc.missions.length !== 6) throw new Error('missions.json: 6 missions attendues');
     if (AI.profileFor({ name: 'Hormagaunts', role: 'Battleline', keywords: ['Tyranids', 'Infantry'], weapons: [{ type: 'Melee' }] }) !== 'SWARM') throw new Error('AI.profileFor(Hormagaunts) != SWARM');

@@ -260,6 +260,115 @@ async function main() {
     dom.window.close();
   });
 
+  await test('picker: real points, official names without proxy, per-instance rename', async () => {
+    const dom = new JSDOM(html, { runScripts: 'dangerously', resources: 'usable', url: 'http://localhost/' });
+    await new Promise((r) => setTimeout(r, 80));
+    const win = dom.window;
+    const doc = win.document;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    clickByText(doc, 'Nouvelle bataille');
+    await sleep(40);
+    const pickerLabels = Array.from(doc.querySelectorAll('.choice-block .label')).map((n) => n.textContent);
+    assert(pickerLabels.some((t) => /^Azrael \(\d+ pts/.test(t)), 'official name Azrael displayed with real points: ' + pickerLabels.find((t) => /Azrael/.test(t)));
+    assert(pickerLabels.some((t) => /^Asmodai \(\d+ pts/.test(t)), 'official name Asmodai displayed with real points');
+    assert(!pickerLabels.some((t) => /\(proxy/i.test(t)), 'no proxy mention in picker labels');
+    assert(!pickerLabels.some((t) => /\(0 pts/.test(t)), 'no zero-points picker label');
+    function blockFor(name) {
+      return Array.from(doc.querySelectorAll('.choice-block')).find((w) => {
+        const lab = w.querySelector('.label');
+        return lab && lab.textContent.includes(name + ' (');
+      });
+    }
+    const budgetSel = doc.querySelector('#budget-sel');
+    assert(budgetSel, 'budget selector exists');
+    budgetSel.value = '2000';
+    budgetSel.dispatchEvent(new win.Event('change', { bubbles: true }));
+    await sleep(30);
+    let wrap = blockFor('Deathwing Knights');
+    assert(wrap, 'Deathwing Knights block');
+    const cb = wrap.querySelector('input[type="checkbox"]');
+    if (!cb.checked) { cb.checked = true; cb.dispatchEvent(new win.Event('change', { bubbles: true })); }
+    await sleep(40);
+    wrap = blockFor('Deathwing Knights');
+    const countInput = wrap.querySelector('input[type="number"]');
+    assert(countInput, 'instance count input');
+    assert(countInput.max === '3', 'count capped by Strike Force limit (3), got max=' + countInput.max);
+    countInput.value = '3';
+    countInput.dispatchEvent(new win.Event('input', { bubbles: true }));
+    countInput.dispatchEvent(new win.Event('change', { bubbles: true }));
+    await sleep(40);
+    wrap = blockFor('Deathwing Knights');
+    const nameInputs = Array.from(wrap.querySelectorAll('input[type="text"]')).filter((i) => String(i.placeholder || '').includes('Nom officiel'));
+    assert(nameInputs.length === 3, 'one rename field per instance, got ' + nameInputs.length);
+    nameInputs[1].value = 'Garde Alpha';
+    nameInputs[1].dispatchEvent(new win.Event('input', { bubbles: true }));
+    nameInputs[1].dispatchEvent(new win.Event('change', { bubbles: true }));
+    await sleep(20);
+    clickByText(doc, 'Lancer la bataille');
+    await sleep(50);
+    const saved = JSON.parse(win.localStorage.getItem('ffh-mind.battle.v5') || '{}');
+    const copies = (saved.units || []).filter((u) => u.datasheetId === '000000231');
+    assert(copies.length === 3, 'three distinct Deathwing instances created, got ' + copies.length);
+    assert(new Set(copies.map((u) => u.id)).size === 3, 'instances have distinct ids');
+    assert(copies.every((u) => Number(u.pointsCost) > 0), 'each instance carries real points: ' + copies.map((u) => u.pointsCost).join(','));
+    assert(copies[1].customName === 'Garde Alpha' && copies[1].displayName === 'Garde Alpha', 'per-instance rename persisted into battle');
+    assert(copies[0].displayName !== copies[2].displayName, 'unnamed copies are distinguishable in battle');
+    dom.window.close();
+  });
+
+  await test('support character can attach to a bodyguard like a leader', async () => {
+    const dom = new JSDOM(html, { runScripts: 'dangerously', resources: 'usable', url: 'http://localhost/' });
+    await new Promise((r) => setTimeout(r, 80));
+    const win = dom.window;
+    const doc = win.document;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const boot = win.__BOOT__;
+    const datasheets = boot.rules.datasheets || [];
+    const byId = {};
+    datasheets.forEach((d) => { byId[d.id] = d; });
+    const abilityNames = (d) => ((d && d.abilities) || []).map((a) => a.name);
+    const mapping = (boot.overrides.leaders || []).find((m) => {
+      const leader = byId[m.leaderId];
+      const body = byId[m.attachedId];
+      return leader && body && leader.faction === 'SM' && body.faction === 'SM'
+        && abilityNames(leader).includes('Support') && !abilityNames(leader).includes('Leader')
+        && !/\(proxy/i.test(leader.name) && !/\(proxy/i.test(body.name);
+    });
+    assert(mapping, 'Support mapping present in Wahapedia leader data');
+    const leaderDs = byId[mapping.leaderId];
+    const bodyDs = byId[mapping.attachedId];
+    function checkboxFor(name) {
+      const label = Array.from(doc.querySelectorAll('label.choice')).find((l) => l.textContent.includes(name + ' ('));
+      assert(label, 'unit checkbox not found: ' + name);
+      const elCb = label.querySelector('input[type="checkbox"]');
+      assert(elCb, 'checkbox control not found: ' + name);
+      return elCb;
+    }
+    clickByText(doc, 'Nouvelle bataille');
+    await sleep(30);
+    let bodyCheckbox = checkboxFor(bodyDs.name);
+    if (!bodyCheckbox.checked) { bodyCheckbox.click(); await sleep(20); }
+    let leaderCheckbox = checkboxFor(leaderDs.name);
+    if (!leaderCheckbox.checked) { leaderCheckbox.click(); await sleep(20); }
+    const attachLabel = Array.from(doc.querySelectorAll('.field-label')).find((l) => l.textContent === 'Support attaché à…');
+    assert(attachLabel, 'support attachment selector shown');
+    const attachSelect = attachLabel.parentElement.querySelector('select');
+    assert(attachSelect, 'support attachment select control');
+    assert(Array.from(attachSelect.options).some((o) => o.value === mapping.attachedId), 'eligible bodyguard listed for support');
+    attachSelect.value = mapping.attachedId;
+    attachSelect.dispatchEvent(new win.Event('change', { bubbles: true }));
+    await sleep(20);
+    clickByText(doc, 'Lancer la bataille');
+    await sleep(40);
+    const saved = JSON.parse(win.localStorage.getItem('ffh-mind.battle.v5') || '{}');
+    const support = (saved.units || []).find((u) => u.datasheetId === mapping.leaderId);
+    const bodyguard = (saved.units || []).find((u) => u.datasheetId === mapping.attachedId && !u.attachedTo);
+    assert(support && bodyguard, 'support and bodyguard created');
+    assert(support.attachedTo === bodyguard.id, 'support attached to selected bodyguard');
+    assert(support.leaderRole === 'Support', 'attached role recorded as Support, got ' + support.leaderRole);
+    dom.window.close();
+  });
+
   await test('wounds hit bodyguard models before attached leader', async () => {
     const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', { runScripts: 'dangerously', url: 'http://localhost/' });
     await new Promise((r) => setTimeout(r, 20));
@@ -822,6 +931,28 @@ async function main() {
     const dec2 = AI.decide(Object.assign({}, w, { canCharge: true, enemies: [{ id: 'e1', name: 'Ennemi', x: 1, y: 0, dist: 7, wounds: 5, value: 3, distToFriends: 10 }] }));
     assert(dec2.profile && dec2.difficulty, 'decision metadata');
     assert(['charge', 'move-objective', 'hold', 'advance', 'shoot'].indexOf(dec2.kind) !== -1, 'known kind: ' + dec2.kind);
+    // Hors portée de tir : tous les profils doivent progresser (jamais hold, jamais NaN).
+    Object.keys(AI.PROFILES).forEach((pid) => {
+      const far = {
+        unit: { id: 't', x: 0, y: 15, side: 'TYR' }, profile: AI.PROFILES[pid], move: 6,
+        canShoot: false, canCharge: true, canAdvance: true,
+        enemies: [{ id: 'e', name: 'SM', x: 36, y: 15, hasLoS: true, inRange: false, dist: 36, wounds: 10, value: 5 }],
+        objectives: [{ id: 'o', name: 'Obj', x: 22, y: 15, holder: 'TYR', dist: 22 }],
+        rand: () => 0.99, difficulty: 'normal'
+      };
+      const dfar = AI.decide(far);
+      assert(dfar.candidates.every((c) => isFinite(c.score)), pid + ': finite scores, got ' + dfar.candidates.map((c) => c.score).join(','));
+      assert(dfar.kind === 'advance' || dfar.kind === 'move-objective', pid + ' advances out of range, got ' + dfar.kind);
+    });
+    // Phase de charge : chargeOnly doit déclarer la charge à 8".
+    const chargeWorld = {
+      unit: { id: 't', x: 0, y: 0, side: 'TYR' }, profile: AI.PROFILES.SWARM, move: 6,
+      canShoot: false, canCharge: true, chargeOnly: true,
+      enemies: [{ id: 'e', name: 'SM', x: 8, y: 0, hasLoS: true, inRange: false, dist: 8, wounds: 5, value: 3 }],
+      objectives: [{ id: 'o', name: 'Obj', x: 2, y: 0, holder: 'SM', dist: 2 }],
+      rand: () => 0.99, difficulty: 'normal'
+    };
+    assert(AI.decide(chargeWorld).kind === 'charge', 'chargeOnly declares charge at 8"');
   });
 
   await test('campaign pool keeps distinct instances of the same datasheet', async () => {

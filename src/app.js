@@ -69,10 +69,23 @@
     if (o.checked) node.checked = true;
     if (o.role) node.setAttribute('role', o.role);
     if (o.ariaLabel) node.setAttribute('aria-label', o.ariaLabel);
+    if (o.min !== undefined && o.min !== null) node.setAttribute('min', String(o.min));
+    if (o.max !== undefined && o.max !== null) node.setAttribute('max', String(o.max));
+    if (o.step !== undefined && o.step !== null) node.setAttribute('step', String(o.step));
+    if (o.accept) node.setAttribute('accept', String(o.accept));
     if (o.style) {
       if (typeof o.style === 'string') { node.style.cssText = o.style; }
+      else if (Array.isArray(o.style)) { /* tableau invalide : ignoré (pas de setter indexé CSSStyleProperties) */ }
       else if (typeof o.style.cssText !== 'undefined') { node.style.cssText = o.style.cssText; }
-      else { Object.keys(o.style).forEach(function (k) { node.style[k] = o.style[k]; }); }
+      else {
+        Object.keys(o.style).forEach(function (k) {
+          if (!k || /^\d+$/.test(k)) return; // clés numériques : interdites sur CSSStyleProperties
+          var v = o.style[k];
+          if (v === null || v === undefined) return;
+          if (k.indexOf('-') !== -1) { node.style.setProperty(k, String(v)); }
+          else if (/^[a-zA-Z][a-zA-Z0-9]*$/.test(k)) { try { node.style[k] = v; } catch (e) { /* propriété inconnue ignorée */ } }
+        });
+      }
     }
     if (o.on) { Object.keys(o.on).forEach(function (evt) { node.addEventListener(evt, o.on[evt]); }); }
     var list = children === undefined ? [] : (Array.isArray(children) ? children : [children]);
@@ -119,13 +132,20 @@
   function getLd(unit) { return getModelStat(unit, 'LD', '7+'); }
   function officialUnitName(name) {
     var txt = String(name || '').trim();
-    var m = txt.match(/(proxys+([^)]+))s*$/i);
-    if (m) {
-      // Normal unit name = the official 40k unit being proxied (e.g. "Asmodai").
-      // The campaign/flavour name remains available via custom rename.
-      var inner = String(m[1]).trim();
-      var cut = inner.split(',')[0].trim();
-      return cut || inner || txt.replace(/s*(proxys+[^)]+)s*$/i, '').trim();
+    var lower = txt.toLowerCase();
+    var idx = lower.indexOf('(proxy');
+    if (idx !== -1) {
+      var close = txt.indexOf(')', idx);
+      if (close !== -1 && txt.slice(close + 1).trim() === '') {
+        // Normal unit name = the official 40k unit being proxied (e.g. "Asmodai").
+        // The campaign/flavour name remains available via custom rename.
+        var spaceAt = txt.indexOf(' ', idx);
+        var inner = (spaceAt !== -1 && spaceAt < close ? txt.slice(spaceAt + 1, close) : txt.slice(idx + 6, close)).trim();
+        var cut = inner.split(',')[0].trim();
+        if (cut) return cut;
+        var before = txt.slice(0, idx).trim();
+        if (before) return before;
+      }
     }
     return txt;
   }
@@ -764,10 +784,18 @@
     return ids;
   }
   function costFor(ds, sel) {
-    var costs = Array.isArray(ds && ds.costs) ? ds.costs : [];
-    if (!costs.length) return { models: '', cost: 0 };
+    // Source réelle (refresh.mjs) : ds.costOptions [{models, cost}], repli ds.points.
+    var costs = Array.isArray(ds && ds.costOptions) ? ds.costOptions : (Array.isArray(ds && ds.costs) ? ds.costs : []);
+    if (!costs.length) return { models: '', cost: Number(ds && ds.points) || 0 };
     var i = Math.max(0, Math.min(costs.length - 1, Number(sel && sel.costIndex) || 0));
-    return costs[i] || costs[0] || { models: '', cost: 0 };
+    var chosen = costs[i] || costs[0] || { models: '', cost: 0 };
+    var chosenCost = chosen.cost !== undefined && chosen.cost !== null ? Number(chosen.cost) : (Number(ds && ds.points) || 0);
+    return { models: chosen.models || '', cost: isFinite(chosenCost) ? chosenCost : 0 };
+  }
+  function enhancementPoints(e) {
+    if (!e) return 0;
+    var v = e.cost !== undefined && e.cost !== null ? Number(e.cost) : Number(e.points);
+    return isFinite(v) ? v : 0;
   }
   function isKnightErrantUnit(ds) {
     if (!ds) return false;
@@ -813,24 +841,56 @@
     var found = 0;
     (detIds || []).forEach(function (detId) {
       var det = getDetachment(detId); if (!det) return;
-      (det.enhancements || []).forEach(function (e) { if (String(e.id) === String(enhancementId)) found = Number(e.points) || 0; });
+      (det.enhancements || []).forEach(function (e) { if (String(e.id) === String(enhancementId)) found = enhancementPoints(e); });
     });
     return found;
   }
+  function attachRoleFor(ds) {
+    if (!ds || !Array.isArray(ds.abilities)) return '';
+    var names = ds.abilities.map(function (a) { return a && a.name; });
+    if (names.indexOf('Leader') !== -1) return 'Leader';
+    if (names.indexOf('Support') !== -1) return 'Support';
+    return '';
+  }
   function isLeaderUnit(ds) {
-    return !!(ds && (ds.abilities || []).some(function (a) { return a.name === 'Leader'; }));
+    return attachRoleFor(ds) === 'Leader';
+  }
+  function isAttachableUnit(ds) {
+    return !!attachRoleFor(ds);
+  }
+  function unitByOccurrence(battle, side, datasheetId, occurrence) {
+    var list = (battle.units || []).filter(function (u) { return u.side === side && String(u.datasheetId) === String(datasheetId); });
+    var idx = occurrence === undefined || occurrence === null ? 0 : Math.max(0, Number(occurrence) || 0);
+    return list[idx] || null;
   }
   function attachLeaders(battle, leaderAttachments) {
-    var map = leaderAttachments || {};
-    Object.keys(map).forEach(function (leaderDatasheetId) {
-      var attachedDatasheetId = String(map[leaderDatasheetId] || '');
-      if (!attachedDatasheetId || !canLeaderAttach(leaderDatasheetId, attachedDatasheetId)) return;
-      var leader = (battle.units || []).find(function (u) { return u.side === 'SM' && u.datasheetId === String(leaderDatasheetId); });
-      var bodyguard = (battle.units || []).find(function (u) { return u.side === 'SM' && u.datasheetId === attachedDatasheetId; });
+    // Formes acceptées : carte {leaderId: attachedId} (legacy) ou tableau d'entrées
+    // {leaderId, leaderOccurrence, attachedId, attachedOccurrence} (instances du builder).
+    var entries = [];
+    if (Array.isArray(leaderAttachments)) {
+      leaderAttachments.forEach(function (en) {
+        if (!en) return;
+        entries.push({
+          leaderId: String(en.leaderId || ''),
+          leaderOccurrence: en.leaderOccurrence,
+          attachedId: String(en.attachedId || ''),
+          attachedOccurrence: en.attachedOccurrence
+        });
+      });
+    } else {
+      var map = leaderAttachments || {};
+      Object.keys(map).forEach(function (leaderDatasheetId) {
+        entries.push({ leaderId: String(leaderDatasheetId), leaderOccurrence: 0, attachedId: String(map[leaderDatasheetId] || ''), attachedOccurrence: 0 });
+      });
+    }
+    entries.forEach(function (en) {
+      if (!en.attachedId || !canLeaderAttach(en.leaderId, en.attachedId)) return;
+      var leader = unitByOccurrence(battle, 'SM', en.leaderId, en.leaderOccurrence);
+      var bodyguard = unitByOccurrence(battle, 'SM', en.attachedId, en.attachedOccurrence);
       if (!leader || !bodyguard || leader === bodyguard || leader.attachedTo) return;
-      if (attachedLeadersOf(battle, bodyguard.id, true).length > 0) return; // un garde du corps ne peut avoir qu’un leader
+      if (attachedLeadersOf(battle, bodyguard.id, true).length > 0) return; // un garde du corps ne peut avoir qu’un personnage attaché
       leader.attachedTo = bodyguard.id;
-      leader.leaderRole = 'Leader';
+      leader.leaderRole = attachRoleFor(getDatasheet(leader.datasheetId)) || 'Leader';
       leader.pos = { x: bodyguard.pos.x, y: bodyguard.pos.y };
     });
   }
@@ -938,19 +998,37 @@
       reservesArrived: []
     };
     var _poolUse = {};
+    var _smSpecIdx = 0, _tyrSpecIdx = 0;
+    var _copySeen = {};
     (config.smIds || []).forEach(function (id) {
-      var wb = 0, poolInst = '';
+      var wb = 0, poolInst = '', poolCustomName = '';
       if (window.FFHMCampaign && state.campaign) {
         var matches = (state.campaign.pool || []).filter(function (e) { return e.datasheetId === id; });
         var k = _poolUse[id] || 0;
         var entry = matches[k] || null;
         if (!entry) entry = window.FFHMCampaign.ensureEntry(state.campaign, id, (getDatasheet(id) || {}).name || id, 'unit-' + id + '#' + (k + 1));
-        if (entry) { wb = entry.woundsBonus || 0; poolInst = entry.instanceId || ''; _poolUse[id] = k + 1; }
+        if (entry) { wb = entry.woundsBonus || 0; poolInst = entry.instanceId || ''; poolCustomName = String(entry.customName || '').trim(); _poolUse[id] = k + 1; }
       }
       var u = makeUnit(id, 'SM', wb);
-      if (u) { if (poolInst) u.poolInstanceId = poolInst; battle.units.push(u); }
+      if (u) {
+        if (poolInst) u.poolInstanceId = poolInst;
+        if (poolCustomName) { u.customName = poolCustomName; u.displayName = poolCustomName; }
+        u.copyIndex = _copySeen[id] || 0; _copySeen[id] = u.copyIndex + 1;
+        if (Array.isArray(config.smSpecs) && config.smSpecs[_smSpecIdx]) u.pickerSpec = config.smSpecs[_smSpecIdx];
+        _smSpecIdx += 1;
+        battle.units.push(u);
+      }
     });
-    (config.tyrIds || []).forEach(function (id) { var u = makeUnit(id, 'TYR'); if (u) battle.units.push(u); });
+    _copySeen = {};
+    (config.tyrIds || []).forEach(function (id) {
+      var u = makeUnit(id, 'TYR');
+      if (u) {
+        u.copyIndex = _copySeen[id] || 0; _copySeen[id] = u.copyIndex + 1;
+        if (Array.isArray(config.tyrSpecs) && config.tyrSpecs[_tyrSpecIdx]) u.pickerSpec = config.tyrSpecs[_tyrSpecIdx];
+        _tyrSpecIdx += 1;
+        battle.units.push(u);
+      }
+    });
     placeDefaults(battle);
     attachLeaders(battle, config.leaderAttachments);
     (battle.units || []).forEach(function (u) { if (!isAttachedLeader(u)) syncAttachedLeaders(battle, u); });
@@ -2282,7 +2360,10 @@
     var range = o.noShoot ? 0 : maxShootRange(unit);
     var enemies = battle.units.filter(function (e) { return e.side !== unit.side && isAlive(e); }).map(function (e) {
       var p = unitInches(e);
-      var d = E.distPointsInches(from, p, tableOf());
+      var dCenter = E.distPointsInches(from, p, tableOf());
+      // Décision sur la même métrique que l'exécution : socle-à-socle (portée, charge 12").
+      var dEdge = unitEdgeInches(unit, e, tableOf());
+      var d = isFinite(dEdge) ? dEdge : dCenter;
       var los = T.lineOfSight(from, p, terrainOf(), {});
       var eds = getDatasheet(e.datasheetId);
       var friendD = Infinity;
@@ -2295,7 +2376,7 @@
         id: e.id, name: e.name, x: p.x, y: p.y,
         wounds: e.woundsRemaining, models: modelsAlive(e),
         value: AI.threatOf({ weapons: (eds && eds.weapons) || [], models: modelsAlive(e) }),
-        hasLoS: los.visible, inRange: range > 0 && d <= range, dist: d,
+        hasLoS: los.visible, inRange: range > 0 && d <= range, dist: d, centerDist: dCenter,
         distToFriends: friendD === Infinity ? 0 : friendD
       };
     });
@@ -2308,7 +2389,8 @@
       profile: AI.profileFor(ds),
       move: remainingMoveOf(unit),
       canShoot: !o.noShoot && E.canShoot(unit, battle) && range > 0,
-      canCharge: !o.noShoot && E.canCharge(unit, battle),
+      // chargeOnly (phase de charge) : la charge reste possible même avec noShoot.
+      canCharge: (o.chargeOnly || !o.noShoot) && E.canCharge(unit, battle),
       canAdvance: E.canAdvance(unit, battle),
       engaged: E.isEngaged(unit, battle),
       enemies: enemies,
@@ -2317,6 +2399,7 @@
       terrain: terrainOf(),
       table: tableOf(),
       synapseNearby: withinSynapse(battle, unit),
+      chargeOnly: !!o.chargeOnly,
       difficulty: (battle && battle.difficulty) || state.ui.difficulty || 'normal',
       rand: function () { return E.rngNext(battle); }
     };
@@ -2673,24 +2756,31 @@
     var ds = getDatasheet(unit.datasheetId);
     var ranged = (ds.weapons || []).filter(function (w) { return w.type === 'Ranged'; });
     if (ranged.length === 0) return false;
-    var weapon = null;
-    for (var i = 0; i < ranged.length; i++) {
-      var kws = (ranged[i].keywords || []).map(function (k) { return String(k).toLowerCase(); });
-      if (unit.turn.advanced && kws.indexOf('assault') === -1) continue;
-      weapon = ranged[i]; break;
-    }
-    if (!weapon) return false;
-    var range = parseInt(String(weapon.range || '0').replace(/[^0-9]/g, ''), 10) || 0;
+    function weaponRange(w) { return parseInt(String(w.range || '0').replace(/[^0-9]/g, ''), 10) || 0; }
     var from = unitInches(unit);
-    var targets = battle.units.filter(function (other) {
-      if (other.side === unit.side || !isAlive(other) || isAttachedLeader(other)) return false;
-      var p = unitInches(other);
-      if (unitEdgeInches(unit, other) > range) return false;
-      if (E.isEngaged(other, battle)) return false; // cible non engagée (11e)
-      return T.lineOfSight(from, p, terrainOf(), {}).visible;
-    }).sort(function (a, b) { return unitEdgeInches(unit, a) - unitEdgeInches(unit, b); });
-    if (targets.length === 0) {
-      logEvent(battle, uName(unit) + ' : aucune cible visible à portée de tir (' + range + '").');
+    function targetsForWeapon(w) {
+      var r = weaponRange(w);
+      if (r <= 0) return [];
+      return battle.units.filter(function (other) {
+        if (other.side === unit.side || !isAlive(other) || isAttachedLeader(other)) return false;
+        var p = unitInches(other);
+        if (unitEdgeInches(unit, other) > r) return false;
+        if (E.isEngaged(other, battle)) return false; // cible non engagée (11e)
+        return T.lineOfSight(from, p, terrainOf(), {}).visible;
+      }).sort(function (a, b) { return unitEdgeInches(unit, a) - unitEdgeInches(unit, b); });
+    }
+    // Choisir la première arme (plus longue portée d'abord) ayant une cible réelle.
+    var ordered = ranged.slice().sort(function (a, b) { return weaponRange(b) - weaponRange(a); });
+    var weapon = null, targets = null;
+    for (var i = 0; i < ordered.length; i++) {
+      var kws = (ordered[i].keywords || []).map(function (k) { return String(k).toLowerCase(); });
+      if (unit.turn.advanced && kws.indexOf('assault') === -1) continue;
+      var t = targetsForWeapon(ordered[i]);
+      if (t.length) { weapon = ordered[i]; targets = t; break; }
+    }
+    if (!weapon) {
+      var fallbackRange = ordered.length ? weaponRange(ordered[0]) : 0;
+      logEvent(battle, uName(unit) + ' : aucune cible visible à portée de tir (' + fallbackRange + '").');
       unit.turn.shot = true;
       return false;
     }
@@ -2702,9 +2792,15 @@
   function aiChargeUnit(battle, unit) {
     if (!isAlive(unit)) return;
     E.ensureTurnFlags(unit);
-    if (!E.canCharge(unit, battle)) return;
-    var dec = AI.decide(aiWorld(battle, unit, { noShoot: true }));
-    if (!dec || dec.kind !== 'charge' || !dec.targetId) return;
+    if (!E.canCharge(unit, battle)) {
+      logEvent(battle, uName(unit) + ' : aucune charge possible (déjà avancé/replié ou engagé).');
+      return;
+    }
+    var dec = AI.decide(aiWorld(battle, unit, { noShoot: true, chargeOnly: true }));
+    if (!dec || dec.kind !== 'charge' || !dec.targetId) {
+      logEvent(battle, uName(unit) + ' : pas de charge déclarée' + (dec && dec.reason ? ' (' + dec.reason + ')' : '') + ' — aucune cible entre 2" et 12".');
+      return;
+    }
     var target = battle.units.find(function (u) { return u.id === dec.targetId; });
     if (!target || !isAlive(target)) return;
     var d = unitEdgeInches(unit, target);
@@ -3132,6 +3228,15 @@
       var smState = (window.__ffhmPickerState && window.__ffhmPickerState.SM) ? window.__ffhmPickerState.SM() : {};
       var tyrState = (window.__ffhmPickerState && window.__ffhmPickerState.TYR) ? window.__ffhmPickerState.TYR() : {};
       function pts(ids, st, side) {
+        var specs = pickerSpecsFor(side);
+        if (specs && specs.length === ids.length) {
+          return specs.reduce(function (sum, sp) {
+            var d = getDatasheet(sp.datasheetId); if (!d) return sum;
+            var c = costFor(d, { costIndex: sp.costIndex || 0 });
+            var enhCost = enhancementCostFor(side, st[sp.datasheetId] || {}, sp.enhancementId || '');
+            return sum + (Number(c.cost) || 0) + enhCost;
+          }, 0);
+        }
         return ids.reduce(function (sum, id) {
           var d = getDatasheet(id); if (!d) return sum;
           var sel = st[id] || {};
@@ -3163,13 +3268,24 @@
       if (smIds.length < 1) { err.textContent = 'Choisir au moins une unité Flame Bearers.'; return; }
       if (tyrIds.length < 1) { err.textContent = 'Choisir au moins une unité Tyranides.'; return; }
       var smState = (window.__ffhmPickerState && window.__ffhmPickerState.SM) ? window.__ffhmPickerState.SM() : {};
-      var smPts = smIds.reduce(function (sum, id) {
-        var d = getDatasheet(id); if (!d) return sum;
-        var sel = smState[id] || {};
-        var c = costFor(d, sel);
-        var enhCost = enhancementCostFor('SM', sel, sel.enhancementId);
-        return sum + (Number(c.cost)||0) + enhCost;
-      }, 0);
+      var smSpecs = pickerSpecsFor('SM');
+      var tyrSpecs = pickerSpecsFor('TYR');
+      function armyPoints(ids, specs, st, side) {
+        if (specs && specs.length === ids.length) {
+          return specs.reduce(function (sum, sp) {
+            var d = getDatasheet(sp.datasheetId); if (!d) return sum;
+            var c = costFor(d, { costIndex: sp.costIndex || 0 });
+            return sum + (Number(c.cost) || 0) + enhancementCostFor(side, st[sp.datasheetId] || {}, sp.enhancementId || '');
+          }, 0);
+        }
+        return ids.reduce(function (sum, id) {
+          var d = getDatasheet(id); if (!d) return sum;
+          var sel = st[id] || {};
+          var c = costFor(d, sel);
+          return sum + (Number(c.cost) || 0) + enhancementCostFor(side, sel, sel.enhancementId);
+        }, 0);
+      }
+      var smPts = armyPoints(smIds, smSpecs, smState, 'SM');
       var budgetSelNode = document.getElementById('budget-sel');
       var budget = parseInt(budgetSelNode ? budgetSelNode.value : (state.ui.budget || missionBudget), 10) || state.ui.budget || missionBudget;
       state.ui.budget = budget;
@@ -3178,21 +3294,34 @@
       // Tyranides : pas de détachement sélectionné par le joueur (IA autonome).
       var armyRuleErrors = [];
       [detachmentSelectionError('SM', smDetIds),
-       enhancementSelectionError('SM', selectedEnhancementCount('SM'))].forEach(function (msg) {
+       enhancementSelectionError('SM', selectedEnhancementCount('SM')),
+       copiesLimitError('SM', smIds),
+       copiesLimitError('TYR', tyrIds)].forEach(function (msg) {
         if (msg) armyRuleErrors.push(msg);
       });
       if (armyRuleErrors.length) { err.textContent = armyRuleErrors.join(' '); return; }
       var mid = state.ui.selectedMissionId || 'm1';
       var mObj = getMission(mid);
-      var leaderAttachments = {};
-      Object.keys(smState).forEach(function (leaderId) {
-        var pick = smState[leaderId] || {};
-        if (smIds.indexOf(leaderId) !== -1 && pick.on && pick.leaderAttachedTo && smIds.indexOf(pick.leaderAttachedTo) !== -1) {
-          leaderAttachments[leaderId] = pick.leaderAttachedTo;
-        }
-      });
+      var leaderAttachments = [];
+      if (smSpecs) {
+        smSpecs.forEach(function (sp) {
+          if (sp && sp.leaderAttachedTo) {
+            leaderAttachments.push({
+              leaderId: sp.datasheetId, leaderOccurrence: sp.occurrence,
+              attachedId: sp.leaderAttachedTo.datasheetId, attachedOccurrence: sp.leaderAttachedTo.occurrence
+            });
+          }
+        });
+      } else {
+        Object.keys(smState).forEach(function (leaderId) {
+          var pick = smState[leaderId] || {};
+          if (smIds.indexOf(leaderId) !== -1 && pick.on && pick.leaderAttachedTo && smIds.indexOf(pick.leaderAttachedTo) !== -1) {
+            leaderAttachments.push({ leaderId: leaderId, leaderOccurrence: 0, attachedId: pick.leaderAttachedTo, attachedOccurrence: 0 });
+          }
+        });
+      }
       state.battle = newBattle({
-        missionId: mid, smIds: smIds, tyrIds: tyrIds, leaderAttachments: leaderAttachments,
+        missionId: mid, smIds: smIds, tyrIds: tyrIds, smSpecs: smSpecs, tyrSpecs: tyrSpecs, leaderAttachments: leaderAttachments,
         seed: seedInput.value || 'seed',
         difficulty: state.ui.difficulty || 'normal',
         terrainSeed: terrInput.value || (mid + '-' + state.ui.tableSize),
@@ -3206,9 +3335,9 @@
         smDetachmentIds: smDetIds.length ? smDetIds : undefined
         // Tyranides: no player detachment (AI-controlled)
       });
-      // apply per-unit enhancements and cost options
-      applyPickerStateToBattle(state.battle, 'SM');
-      applyPickerStateToBattle(state.battle, 'TYR');
+      // apply per-instance names, enhancements and cost options
+      applyPickerStateToBattle(state.battle, 'SM', smSpecs);
+      applyPickerStateToBattle(state.battle, 'TYR', tyrSpecs);
       if (state.campaign && C) {
         var _poolSeen = {};
         smIds.forEach(function (id) {
@@ -3292,10 +3421,33 @@
   function formatDetachmentDp(d) { return hasDetachmentDp(d) ? (Number(d.dp) + ' DP') : 'DP ?'; }
   function enhancementBudgetLabel() { return 'Améliorations : ' + selectedEnhancementCount('SM') + ' / ' + enhancementLimit() + ' (Flame Bearers)'; }
   function enhancementLimit() { return currentBattleSize().enhancementLimit; }
+  function pickerSpecsFor(side) {
+    return (window.__ffhmInstanceSpecs && typeof window.__ffhmInstanceSpecs[side] === 'function') ? window.__ffhmInstanceSpecs[side]() : null;
+  }
   function selectedEnhancementCount(side) {
+    var specs = pickerSpecsFor(side);
+    if (specs) return specs.reduce(function (n, sp) { return n + (sp && sp.enhancementId ? 1 : 0); }, 0);
     var st = (window.__ffhmPickerState && window.__ffhmPickerState[side]) ? window.__ffhmPickerState[side]() : {};
     var checked = (window.__ffhmPickers && window.__ffhmPickers[side]) ? window.__ffhmPickers[side]() : [];
     return checked.reduce(function (n, id) { return n + (st[id] && st[id].enhancementId ? 1 : 0); }, 0);
+  }
+  function copiesLimitError(side, ids) {
+    var size = currentBattleSize();
+    var limit = size && size.unitLimit ? Number(size.unitLimit) : 6;
+    var counts = {};
+    (ids || []).forEach(function (id) { counts[id] = (counts[id] || 0) + 1; });
+    var sideName = side === 'SM' ? 'Flame Bearers' : 'Tyranides';
+    var errors = [];
+    Object.keys(counts).forEach(function (id) {
+      var ds = getDatasheet(id);
+      var name = ds ? officialUnitName(ds.name) : id;
+      if (ds && isEpicHeroUnit(ds) && counts[id] > 1) {
+        errors.push(sideName + ' : « ' + name + ' » est un Epic Hero (1 exemplaire maximum).');
+      } else if (counts[id] > limit) {
+        errors.push(sideName + ' : « ' + name + ' » ×' + counts[id] + ', maximum ' + limit + ' exemplaires (' + (size ? size.name : 'taille de bataille') + ').');
+      }
+    });
+    return errors.join(' ');
   }
   function enhancementSelectionError(side, count) {
     var limit = enhancementLimit();
@@ -3359,7 +3511,7 @@
           body.appendChild(el('div', { className: 'field-label', text: 'Améliorations (choisies sur les unités)' }));
           var enhList = el('ul', { className: 'small enh-list' });
           enh.forEach(function (e) {
-            enhList.appendChild(el('li', { text: e.name + ' (+' + (e.points || 0) + ' pts)' + (e.description ? ' — ' + e.description : '') }));
+            enhList.appendChild(el('li', { text: e.name + ' (+' + enhancementPoints(e) + ' pts)' + ((e.effect || e.description) ? ' — ' + (e.effect || e.description) : '') }));
           });
           body.appendChild(enhList);
         }
@@ -3496,7 +3648,58 @@
       var defTyr = /^hormagaunts$/i.test(ds.name) || /^termagants$/i.test(ds.name);
       if ((side === 'SM' && defSm) || (side === 'TYR' && defTyr)) { selected[ds.id] = { on:true, count:1, costIndex:0, enhancementId:'', optionNotes:'' }; if (defSm) smDefSet = true; }
     });
-    function getSel(id){ if(!selected[id]) selected[id]={on:false,count:1,costIndex:0,enhancementId:'',leaderAttachedTo:'',optionNotes:''}; if(selected[id].leaderAttachedTo === undefined) selected[id].leaderAttachedTo=''; if(!selected[id].count) selected[id].count=1; return selected[id]; }
+    function maxCopiesFor(ds){
+      if(ds && isEpicHeroUnit(ds)) return 1;
+      var lim = 6;
+      try { var sz = currentBattleSize(); if(sz && sz.unitLimit) lim = Number(sz.unitLimit); } catch (e) { /* budget non encore monté : repli 6 */ }
+      if(!isFinite(lim) || lim < 1) lim = 6;
+      return Math.max(1, Math.min(6, lim));
+    }
+    function clampCountForDs(ds, v){
+      var n = parseInt(v, 10);
+      if(!isFinite(n) || n < 1) n = 1;
+      return Math.min(maxCopiesFor(ds), n);
+    }
+    function clampCountForId(id, v){ return clampCountForDs(getDatasheet(id), v); }
+    function padArrays(sel, id){
+      var cnt = clampCountForId(id, sel.count || 1);
+      sel.count = cnt;
+      ['customNames','enhancementIds','attachList'].forEach(function (k) {
+        if(!Array.isArray(sel[k])) sel[k] = [];
+        while(sel[k].length < cnt) sel[k].push('');
+        if(sel[k].length > cnt) sel[k].length = cnt;
+      });
+    }
+    function parseAttachKey(key){
+      if(!key) return null;
+      var s = String(key);
+      var hashAt = s.lastIndexOf('#');
+      if(hashAt > 0) {
+        var occ = parseInt(s.slice(hashAt + 1), 10);
+        if(isFinite(occ)) return { datasheetId: s.slice(0, hashAt), occurrence: occ };
+      }
+      return { datasheetId: s, occurrence: 0 };
+    }
+    function makeAttachKey(bodyId, occurrence, bodyCount){
+      return bodyCount > 1 ? String(bodyId) + '#' + occurrence : String(bodyId);
+    }
+    function syncLegacy(sel){
+      sel.enhancementId = (sel.enhancementIds && sel.enhancementIds[0]) || '';
+      var first = parseAttachKey(sel.attachList && sel.attachList[0]);
+      sel.leaderAttachedTo = first ? first.datasheetId : '';
+    }
+    function getSel(id){
+      if(!selected[id]) selected[id]={on:false,count:1,costIndex:0,enhancementId:'',leaderAttachedTo:'',customNames:[],enhancementIds:[],attachList:[],optionNotes:''};
+      var sel=selected[id];
+      if(sel.leaderAttachedTo === undefined) sel.leaderAttachedTo='';
+      if(!Array.isArray(sel.customNames)) sel.customNames = sel.customName ? [String(sel.customName)] : [];
+      if(!Array.isArray(sel.enhancementIds)) sel.enhancementIds = sel.enhancementId ? [String(sel.enhancementId)] : [];
+      if(!Array.isArray(sel.attachList)) sel.attachList = sel.leaderAttachedTo ? [String(sel.leaderAttachedTo)] : [];
+      if(!sel.count) sel.count=1;
+      padArrays(sel, id);
+      syncLegacy(sel);
+      return sel;
+    }
     function currentPoints(ds){
       var sel=getSel(ds.id);
       var c=costFor(ds, sel);
@@ -3506,18 +3709,21 @@
     function renderList() {
       var scrollPos = readScrollPosition();
       clear(list);
-      // Nettoyage des rattachements leader invalides ou déjà revendiqués.
+      // Nettoyage des rattachements par instance : invalides ou garde du corps déjà revendiqué.
+      var claimedAttachNow = {};
       Object.keys(selected).forEach(function (leaderId) {
         var s = getSel(leaderId);
-        if (!s.leaderAttachedTo) return;
-        if (!s.on || !selected[s.leaderAttachedTo] || !selected[s.leaderAttachedTo].on || !canLeaderAttach(leaderId, s.leaderAttachedTo)) { s.leaderAttachedTo = ''; return; }
-      });
-      var claimedLeaders = {};
-      Object.keys(selected).forEach(function (leaderId) {
-        var s = getSel(leaderId);
-        if (!s.on || !s.leaderAttachedTo) return;
-        if (claimedLeaders[s.leaderAttachedTo]) s.leaderAttachedTo = '';
-        else claimedLeaders[s.leaderAttachedTo] = leaderId;
+        (s.attachList || []).forEach(function (key, i) {
+          if (!key) return;
+          var parsed = parseAttachKey(key);
+          var bodySel = parsed ? selected[parsed.datasheetId] : null;
+          if (!s.on || !parsed || !bodySel || !bodySel.on || !canLeaderAttach(leaderId, parsed.datasheetId) || (parsed.datasheetId === leaderId && parsed.occurrence === i)) { s.attachList[i] = ''; return; }
+          var bodyKey = makeAttachKey(parsed.datasheetId, parsed.occurrence, clampCountForId(parsed.datasheetId, bodySel.count));
+          var leaderKey = String(leaderId) + '#' + i + '@' + side;
+          if (claimedAttachNow[bodyKey] && claimedAttachNow[bodyKey] !== leaderKey) { s.attachList[i] = ''; return; }
+          claimedAttachNow[bodyKey] = leaderKey;
+        });
+        syncLegacy(s);
       });
       var q = String(filter.value || '').toLowerCase().trim();
       var shown = sheets.filter(function (ds) { return !q || String(ds.name || '').toLowerCase().includes(q); });
@@ -3531,50 +3737,100 @@
         cb.addEventListener('change', function () {
           sel.on = cb.checked;
           if (!sel.on) {
-            sel.leaderAttachedTo = '';
-            Object.keys(selected).forEach(function (leaderId) { if (getSel(leaderId).leaderAttachedTo === ds.id) getSel(leaderId).leaderAttachedTo = ''; });
+            sel.attachList = (sel.attachList || []).map(function () { return ''; });
+            syncLegacy(sel);
+            Object.keys(selected).forEach(function (leaderId) {
+              var ls = getSel(leaderId);
+              ls.attachList = (ls.attachList || []).map(function (k) { var p = parseAttachKey(k); return p && p.datasheetId === ds.id ? '' : k; });
+              syncLegacy(ls);
+            });
           }
           renderList(); if (window.refreshSetupPoints) window.refreshSetupPoints();
         });
         head.appendChild(cb);
-        head.appendChild(el('span', { className: 'label', text: officialUnitName(ds.name) + ' (' + currentPoints(ds) + ' pts, ' + (ds.roleLabel || ds.role || '') + ')' }));
+        var unitPts = currentPoints(ds);
+        var shownCount = clampCountForDs(ds, sel.count || 1);
+        var ptsText = unitPts + ' pts' + (sel.on && shownCount > 1 ? ' × ' + shownCount + ' = ' + (unitPts * shownCount) + ' pts' : '');
+        head.appendChild(el('span', { className: 'label', text: officialUnitName(ds.name) + ' (' + ptsText + ', ' + (ds.roleLabel || ds.role || '') + ')' }));
         row.appendChild(head);
 
         if (sel.on) {
           var details = el('div', { className: 'small muted unit-options' });
-          // count (multi-instance same datasheet)
+          // count (multi-instance same datasheet) — plafond selon la taille de bataille (Epic Hero : 1)
+          var maxCopies = maxCopiesFor(ds);
           var countWrap = el('div', { className: 'field' });
           countWrap.appendChild(el('label', { className: 'field-label', text: 'Nombre d\'exemplaires (instances)' }));
-          var countInput = el('input', { type: 'number', className: 'input', min: '1', max: '6', value: String(sel.count || 1) });
-          countInput.addEventListener('change', function () { sel.count = Math.max(1, Math.min(6, parseInt(countInput.value,10)||1)); renderList(); if (window.refreshSetupPoints) window.refreshSetupPoints(); });
+          var countInput = el('input', { type: 'number', className: 'input', min: '1', max: String(maxCopies), value: String(sel.count || 1) });
+          countInput.addEventListener('input', function () {
+            var v = parseInt(countInput.value, 10);
+            if (isFinite(v) && v >= 1) { sel.count = Math.min(maxCopies, v); padArrays(sel, ds.id); syncLegacy(sel); }
+          });
+          countInput.addEventListener('change', function () { sel.count = clampCountForDs(ds, countInput.value); padArrays(sel, ds.id); syncLegacy(sel); renderList(); if (window.refreshSetupPoints) window.refreshSetupPoints(); });
           countWrap.appendChild(countInput);
           details.appendChild(countWrap);
-          // Leader (11e) : rattachement avant la bataille à un garde du corps éligible déjà sélectionné.
-          if (side === 'SM' && isLeaderUnit(ds)) {
-            var allowedBodies = leaderOptions(ds.id);
-            if (allowedBodies.length) {
-              var bodyChoices = Object.keys(selected).filter(function (bodyId) {
-                if (bodyId === ds.id || !selected[bodyId] || !selected[bodyId].on) return false;
-                if (allowedBodies.indexOf(bodyId) === -1) return false;
-                return !claimedLeaders[bodyId] || claimedLeaders[bodyId] === ds.id;
-              });
-              var attachSel = el('select', { className: 'input' });
-              attachSel.appendChild(el('option', { value: '', text: 'Aucun rattachement' }));
-              bodyChoices.forEach(function (bodyId) {
-                var bodyDs = getDatasheet(bodyId);
-                attachSel.appendChild(el('option', { value: bodyId, text: bodyDs ? bodyDs.name : bodyId }));
-              });
-              attachSel.value = sel.leaderAttachedTo || '';
-              attachSel.addEventListener('change', function () { sel.leaderAttachedTo = attachSel.value; renderList(); if (window.refreshSetupPoints) window.refreshSetupPoints(); });
-              var leadWrap = el('div', { className: 'field' });
-              leadWrap.appendChild(el('label', { className: 'field-label', text: 'Leader attaché à…' }));
-              leadWrap.appendChild(attachSel);
-              details.appendChild(leadWrap);
-            }
+
+          // Options par instance : nom propre, rattachement (Leader/Support 11e), amélioration.
+          var eligibleEnhPre = eligibleEnhancementsFor(ds, side);
+          var attachRole = side === 'SM' ? attachRoleFor(ds) : '';
+          var allowedBodies = attachRole ? leaderOptions(ds.id) : [];
+          var instanceCount = clampCountForDs(ds, sel.count || 1);
+          for (var instIdx = 0; instIdx < instanceCount; instIdx += 1) {
+            (function (i) {
+              var instBox = el('div', { className: 'instance-options' });
+              if (instanceCount > 1) instBox.appendChild(el('div', { className: 'small muted', text: 'Exemplaire ' + (i + 1) }));
+              var nameWrap = el('div', { className: 'field' });
+              nameWrap.appendChild(el('label', { className: 'field-label', text: 'Nom de l\'unité (vide = nom officiel)' }));
+              var nameInput = el('input', { type: 'text', className: 'input', placeholder: 'Nom officiel : ' + officialUnitName(ds.name), value: sel.customNames[i] || '' });
+              nameInput.addEventListener('input', function () { sel.customNames[i] = nameInput.value; });
+              nameInput.addEventListener('change', function () { sel.customNames[i] = nameInput.value; });
+              nameWrap.appendChild(nameInput);
+              instBox.appendChild(nameWrap);
+              if (attachRole && allowedBodies.length) {
+                var bodyKeys = [];
+                allowedBodies.forEach(function (bodyId) {
+                  var bs = getSel(bodyId);
+                  if (!bs.on) return;
+                  var bc = clampCountForId(bodyId, bs.count);
+                  for (var occ = 0; occ < bc; occ += 1) {
+                    if (bodyId === ds.id && occ === i) continue;
+                    var bk = makeAttachKey(bodyId, occ, bc);
+                    var claimedBy = claimedAttachNow[bk];
+                    if (claimedBy && claimedBy !== (String(ds.id) + '#' + i + '@' + side)) continue;
+                    var bds = getDatasheet(bodyId);
+                    bodyKeys.push({ key: bk, text: (bds ? officialUnitName(bds.name) : bodyId) + (bc > 1 ? ' (exemplaire ' + (occ + 1) + ')' : '') });
+                  }
+                });
+                if (bodyKeys.length) {
+                  var attachSel = el('select', { className: 'input' });
+                  attachSel.appendChild(el('option', { value: '', text: 'Aucun rattachement' }));
+                  bodyKeys.forEach(function (bk) { attachSel.appendChild(el('option', { value: bk.key, text: bk.text })); });
+                  attachSel.value = sel.attachList[i] || '';
+                  attachSel.addEventListener('change', function () { sel.attachList[i] = attachSel.value; syncLegacy(sel); renderList(); if (window.refreshSetupPoints) window.refreshSetupPoints(); });
+                  var leadWrap = el('div', { className: 'field' });
+                  leadWrap.appendChild(el('label', { className: 'field-label', text: attachRole + ' attaché à…' }));
+                  leadWrap.appendChild(attachSel);
+                  instBox.appendChild(leadWrap);
+                }
+              }
+              if (eligibleEnhPre.length) {
+                var enhSel = el('select', { className: 'input' });
+                enhSel.appendChild(el('option', { value: '', text: 'Aucune amélioration' }));
+                eligibleEnhPre.forEach(function (e) {
+                  enhSel.appendChild(el('option', { value: e.enhancement.id, text: e.enhancement.name + ' (+' + enhancementPoints(e.enhancement) + ' pts, ' + e.detachmentName + ')' }));
+                });
+                enhSel.value = sel.enhancementIds[i] || '';
+                enhSel.addEventListener('change', function () { sel.enhancementIds[i] = enhSel.value; syncLegacy(sel); renderList(); if (window.refreshSetupPoints) window.refreshSetupPoints(); });
+                var eWrap = el('div', { className: 'field' });
+                eWrap.appendChild(el('label', { className: 'field-label', text: 'Amélioration' + (instanceCount > 1 ? ' (exemplaire ' + (i + 1) + ')' : '') }));
+                eWrap.appendChild(enhSel);
+                instBox.appendChild(eWrap);
+              }
+              details.appendChild(instBox);
+            })(instIdx);
           }
 
-          // cost/size option
-          var costs = Array.isArray(ds.costs) ? ds.costs : [];
+          // cost/size option (source réelle : costOptions du snapshot)
+          var costs = Array.isArray(ds.costOptions) ? ds.costOptions : (Array.isArray(ds.costs) ? ds.costs : []);
           if (costs.length > 1) {
             var costSel = el('select', { className: 'input' });
             costs.forEach(function (c, i) { costSel.appendChild(el('option', { value: String(i), text: (c.models || '?') + ' modèles — ' + (c.cost || '?') + ' pts' })); });
@@ -3584,22 +3840,6 @@
             cWrap.appendChild(el('label', { className: 'field-label', text: 'Taille / coût' }));
             cWrap.appendChild(costSel);
             details.appendChild(cWrap);
-          }
-
-          // enhancement (per unit)
-          var eligibleEnh = eligibleEnhancementsFor(ds, side);
-          if (eligibleEnh.length) {
-            var enhSel = el('select', { className: 'input' });
-            enhSel.appendChild(el('option', { value: '', text: 'Aucune amélioration' }));
-            eligibleEnh.forEach(function (e) {
-              enhSel.appendChild(el('option', { value: e.enhancement.id, text: e.enhancement.name + ' (+' + (e.enhancement.points || 0) + ' pts, ' + e.detachmentName + ')' }));
-            });
-            enhSel.value = sel.enhancementId || '';
-            enhSel.addEventListener('change', function () { sel.enhancementId = enhSel.value; renderList(); if (window.refreshSetupPoints) window.refreshSetupPoints(); });
-            var eWrap = el('div', { className: 'field' });
-            eWrap.appendChild(el('label', { className: 'field-label', text: 'Amélioration' }));
-            eWrap.appendChild(enhSel);
-            details.appendChild(eWrap);
           }
 
           // weapon options (simple toggles by weapon id)
@@ -3676,8 +3916,29 @@
         Object.keys(selected).forEach(function (id) {
           var sel = selected[id];
           if (!sel || !sel.on) return;
-          var count = Math.max(1, Math.min(6, Number(sel.count) || 1));
+          var count = clampCountForId(id, sel.count || 1);
           for (var i = 0; i < count; i += 1) out.push(id);
+        });
+        return out;
+      };
+      window.__ffhmInstanceSpecs = window.__ffhmInstanceSpecs || {};
+      window.__ffhmInstanceSpecs[side] = function () {
+        var out = [];
+        Object.keys(selected).forEach(function (id) {
+          var s = selected[id];
+          if (!s || !s.on) return;
+          padArrays(s, id);
+          syncLegacy(s);
+          var cnt = clampCountForId(id, s.count || 1);
+          for (var i = 0; i < cnt; i += 1) {
+            out.push({
+              datasheetId: id, side: side, occurrence: i,
+              customName: String(s.customNames[i] || '').trim(),
+              costIndex: Number(s.costIndex) || 0,
+              enhancementId: String(s.enhancementIds[i] || ''),
+              leaderAttachedTo: parseAttachKey(s.attachList[i])
+            });
+          }
         });
         return out;
       };
@@ -3699,32 +3960,54 @@
   }
 
 
-  function applyPickerStateToBattle(battle, side) {
+  function applyPickerStateToBattle(battle, side, specs) {
     var st = (window.__ffhmPickerState && window.__ffhmPickerState[side]) ? window.__ffhmPickerState[side]() : {};
+    var specList = Array.isArray(specs) ? specs : null;
     var enhancementsApplied = 0;
+    var specIdx = -1;
+    var occurrenceByDs = {};
     battle.units.forEach(function (u) {
       if (u.side !== side) return;
-      var sel = st[u.datasheetId];
-      if (!sel) return;
+      specIdx += 1;
+      var spec = specList && specList[specIdx] ? specList[specIdx] : null;
+      var dsId = String(u.datasheetId);
+      var occurrence = u.copyIndex !== undefined && u.copyIndex !== null ? Number(u.copyIndex) : (occurrenceByDs[dsId] || 0);
+      occurrenceByDs[dsId] = occurrence + 1;
+      var sel = st[u.datasheetId] || {};
       var ds = getDatasheet(u.datasheetId);
       if (!ds) return;
-      // cost/size
-      var c = costFor(ds, sel);
-      var m = String(c.models||'').match(/(\d+)/);
+      // cost/size (par instance si spec fournie, sinon état datasheet historique)
+      var effectiveSel = spec ? { costIndex: spec.costIndex || 0 } : sel;
+      var c = costFor(ds, effectiveSel);
+      var m = String(c.models || '').match(/(\d+)/);
       if (m) {
-        var n = parseInt(m[1],10);
-        if (n > 0) { u.modelCount = n; u.modelsStart = n; var baseW = (ds.models&&ds.models[0]&&ds.models[0].W)?Number(ds.models[0].W):(u.woundsPerModel - (u.woundsBonus||0)); u.woundsPerModel = baseW + (u.woundsBonus||0); u.woundsRemaining = n * u.woundsPerModel; }
+        var n = parseInt(m[1], 10);
+        if (n > 0) { u.modelCount = n; u.modelsStart = n; var baseW = (ds.models && ds.models[0] && ds.models[0].W) ? Number(ds.models[0].W) : (u.woundsPerModel - (u.woundsBonus || 0)); u.woundsPerModel = baseW + (u.woundsBonus || 0); u.woundsRemaining = n * u.woundsPerModel; }
       }
-      u.pointsCost = Number(c.cost)||u.pointsCost||0;
-      // enhancement (per unit ; cap per army from current battle size)
-      if (sel.enhancementId && enhancementsApplied < enhancementLimit()) {
-        var detIds = side === 'SM' ? (battle.smDetachmentIds||[]) : []; // Tyranides: pas de détachement joueur
-        detIds.forEach(function(detId){
-          var det=getDetachment(detId); if(!det) return;
-          (det.enhancements||[]).forEach(function(e){
-            if (String(e.id)===String(sel.enhancementId) && !u.enhancement && enhancementsApplied < enhancementLimit() && isEligibleForEnhancement(u, e)) {
+      u.pointsCost = Number(c.cost) || u.pointsCost || 0;
+      // nom personnalisé par instance (builder) ; sinon suffixe d'exemplaire si doublons
+      var customName = spec ? String(spec.customName || '').trim() : (Array.isArray(sel.customNames) ? String(sel.customNames[occurrence] || '').trim() : '');
+      var copiesTotal = (battle.units || []).filter(function (x) { return x.side === side && String(x.datasheetId) === dsId; }).length;
+      if (customName) {
+        u.customName = customName;
+        u.displayName = customName;
+        if (u.poolInstanceId && window.FFHMCampaign && state.campaign) {
+          var poolEntry = window.FFHMCampaign.entryOf(state.campaign, u.datasheetId, u.poolInstanceId);
+          if (poolEntry) poolEntry.customName = customName;
+        }
+      } else if (!u.customName && copiesTotal > 1) {
+        u.displayName = officialUnitName(ds.name) + ' #' + (occurrence + 1);
+      }
+      // enhancement (par instance ; cap par armée selon la taille de bataille)
+      var enhancementId = spec ? String(spec.enhancementId || '') : (occurrence === 0 ? String(sel.enhancementId || '') : '');
+      if (enhancementId && enhancementsApplied < enhancementLimit()) {
+        var detIds = side === 'SM' ? (battle.smDetachmentIds || []) : []; // Tyranides: pas de détachement joueur
+        detIds.forEach(function (detId) {
+          var det = getDetachment(detId); if (!det) return;
+          (det.enhancements || []).forEach(function (e) {
+            if (String(e.id) === String(enhancementId) && !u.enhancement && enhancementsApplied < enhancementLimit() && isEligibleForEnhancement(u, e)) {
               u.enhancement = e;
-              u.pointsCost = (Number(u.pointsCost)||0) + (Number(e.cost)||0);
+              u.pointsCost = (Number(u.pointsCost) || 0) + enhancementPoints(e);
               enhancementsApplied += 1;
               logEvent(battle, uName(u) + " reçoit l'amélioration: " + e.name + ' (' + det.name + ').');
             }
@@ -4624,7 +4907,17 @@
         var rn = el('div', { className: 'row', style: 'margin-top:6px;' });
         var rnInput = el('input', { type: 'text', className: 'input', value: u.customName || '', placeholder: 'Nom personnalisé (laisser vide = nom normal)' });
         rn.appendChild(rnInput);
-        rn.appendChild(btn('OK', { className: 'small-btn primary', onClick: function () { u.customName = String(rnInput.value || '').trim(); u.displayName = u.customName || officialUnitName(getDatasheet(u.datasheetId)?.name || u.name); state.ui.renamingUnitId = null; save(); render(); } }));
+        rn.appendChild(btn('OK', { className: 'small-btn primary', onClick: function () {
+          u.customName = String(rnInput.value || '').trim();
+          var dsForName = getDatasheet(u.datasheetId);
+          u.displayName = u.customName || officialUnitName((dsForName && dsForName.name) || u.name);
+          // Persistance campagne : le nom propre suit l'instance du pool.
+          if (state.campaign && window.FFHMCampaign && u.poolInstanceId) {
+            var poolEntry = window.FFHMCampaign.entryOf(state.campaign, u.datasheetId, u.poolInstanceId);
+            if (poolEntry) { poolEntry.customName = u.customName; saveCampaign(); }
+          }
+          state.ui.renamingUnitId = null; save(); render();
+        } }));
         rn.appendChild(btn('Annuler', { className: 'small-btn ghost', onClick: function () { state.ui.renamingUnitId = null; render(); } }));
         row.appendChild(rn);
       }

@@ -26,9 +26,9 @@ conserve la progression de campagne.
   max, annulation unité), **Tir** (portée, Assault, ligne de vue, couvert ; armes du leader attaché incluses),
   **Charge** (2D6 manuel, terrain + contournement), **Combat** (riposte auto tyranide ; armes du leader incluses),
   **Battleshock** (2D6 manuel).
-- **Leaders attachés (11e)** : personnages éligibles selon Wahapedia `Datasheets_leader.csv`
-  (mapping `LEADER`, hors `SUPPORT`, dans `data/overrides.json` `leaders`). Choix du garde du corps
-  autorisé déjà sélectionné, un leader par unité ; garde du corps + leader forment une unité ;
+- **Leaders et Support attachés (11e)** : personnages éligibles selon Wahapedia `Datasheets_leader.csv`
+  (mapping `LEADER` et `SUPPORT`, dans `data/overrides.json` `leaders`). Choix du garde du corps
+  autorisé déjà sélectionné, un personnage attaché par unité ; garde du corps + personnage forment une unité ;
   déplacement synchronisé ; **blessures : garde du corps d’abord, leader ensuite** ; amélioration/coût
   du leader conservés. Champs de sauvegarde optionnels `attachedTo` / `leaderRole`, sans changement
   de version `ffh-mind.battle.v5`.
@@ -53,7 +53,9 @@ conserve la progression de campagne.
 - **Plein écran** : bouton global dans le header (téléphone inclus) + bouton carte. Utilise le plein écran natif quand le navigateur l’autorise, avec repli plein écran CSS ; le plein écran carte conserve contrôles, proportions et zoom, le plein écran application conserve la navigation et le scroll ; plein écran conservé entre les écrans ; non mémorisé.
 - Builder : détachements multiples côté joueur (SM + Imperial Knights), améliorations, stratagèmes,
   options d'armes, **budget de points réglable** (500/1000/1500/2000 + variantes), initiative,
-  **plusieurs exemplaires d'une même datasheet** (instances distinctes, renommage possible).
+  **plusieurs exemplaires d'une même datasheet** (instances distinctes plafonnées selon la taille de
+  bataille — Incursion 2 / Strike Force 3, Epic Hero 1 — avec **renommage par exemplaire** dans le
+  sélecteur d'armée, propagé à la bataille et au pool de campagne).
 - Distances de règles **socle-à-socle** (engagement, portée de tir, charge, synapse) via les socles réellement placés ; les déplacements restent mesurés centre à centre.
 - Progression **Hive Fleet** visible : menace 0-10, adaptations, mutations, pertes/survivants, renforts, historique.
 - Journal d'actions, sauvegarde/reprise locale (`ffh-mind.battle.v5` migrée en interne v6, campagne `ffh-mind.campaign.v1` migrée en v2 : erreurs de stockage visibles, export/import JSON, backups et restauration).
@@ -81,8 +83,8 @@ tools/build.mjs   — assemble index.html + CSP 3 hashes + PWA (sw.js, manifest,
 node tools\build.mjs            # rebuild index.html, sw.js, manifest, icônes (déterministe)
 node tools\refresh.mjs --selftest
 node tools\refresh.mjs           # régénère data/rules.json + rebind overrides (réseau)
-node tools\verify.mjs           # N checks (données, structure, CSP, offline, déterminisme)
-tools\run-dom-tests.cmd         # 25 tests jsdom (jsdom dans %TEMP%\opencode\node_modules)
+node tools\verify.mjs           # 109 checks (données, structure, CSP, offline, déterminisme)
+tools\run-dom-tests.cmd         # 27 tests jsdom (jsdom dans %TEMP%\opencode\node_modules)
 ```
 
 ## Fichiers générés
