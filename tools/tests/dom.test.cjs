@@ -1475,6 +1475,56 @@ async function main() {
     assert(v.facts.distanceToNearestEnemy > 8.0001, '>8 inches from enemy');
     dom.window.close();
   });
+
+  await test('riposte TYR en phase joueur puis combat TYR dans sa phase (meme round)', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', { runScripts: 'dangerously', url: 'http://localhost/' });
+    dom.window.__BOOT__ = { rules: { datasheets: [
+      { id:'sm1', name:'SM Blade', faction:'SM', keywords:['Infantry'], models:[{M:'6"',T:'4',SV:'3+',W:'2',Ld:'6+'}], weapons:[{id:'sw',name:'Sword',type:'Melee',A:'2',WS:'3+',S:'5',AP:'-1',D:'1',keywords:[]}], points:100, pointsOptions:[{models:5,points:100}], abilities:[] },
+      { id:'ty1', name:'TYR Claws', faction:'TYR', keywords:['Infantry'], models:[{M:'6"',T:'4',SV:'5+',W:'2',Ld:'7+'}], weapons:[{id:'tw',name:'Claws',type:'Melee',A:'2',WS:'4+',S:'4',AP:'0',D:'1',keywords:[]}], points:100, pointsOptions:[{models:5,points:100}], abilities:[] }
+    ], detachments: [], missions: [{ id:'m1', name:'M1', rounds:5, pointsBudget:500, table:{default:'44x30'}, deployment:{sm:{yMin:70,yMax:100},tyr:{yMin:0,yMax:30}}, objectives:[], primary:[] }], meta: {} }, overrides: { leaders: [] } };
+    const src = (name) => fs.readFileSync(path.join(ROOT, 'src', name), 'utf8');
+    const appSrc = src('app.js').replace(/\}\)\(\);\s*$/, "window.__state=state; window.__startPlayerAttack=startPlayerAttack; window.__resolveHitRoll=resolveHitRoll; window.__resolveWoundRoll=resolveWoundRoll; window.__resolveSaveRoll=resolveSaveRoll; window.__endPlayerTurn=endPlayerTurn; window.__runTyranidPhase=runTyranidPhase; window.__continueTyranidPhase=continueTyranidPhase;\n})();");
+    dom.window.eval(src('engine.js') + '\n' + src('terrain.js') + '\n' + src('ai.js') + '\n' + src('campaign.js') + '\n' + appSrc);
+    const st = dom.window.__state;
+    const E = dom.window.FFHMEngine;
+    function turn(){ return {moved:false,advanced:false,fellBack:false,shot:false,charged:false,fought:false,chargeBlocked:false,action:'',movedInches:0,advanceRoll:0,moveHistory:[]}; }
+    const battle = { missionId:'m1', round:1, phase:'player', playerStep:'fight', firstTurn:'SM', seed:'rip', _rngState:E.hashSeed('rip'), table:{w:44,h:30}, terrain:[], objectives:[], log:[], score:{SM:0,TYR:0}, cp:{SM:0,TYR:0}, reserveTokens:[], _acted:{}, units:[
+      { id:'a', side:'SM', name:'SM Blade', datasheetId:'sm1', status:'active', pos:{x:50,y:50}, woundsRemaining:10, woundsPerModel:2, modelsStart:5, offTable:false, turn:turn(), pointsCost:100 },
+      { id:'d', side:'TYR', name:'TYR Claws', datasheetId:'ty1', status:'active', pos:{x:50,y:54}, woundsRemaining:10, woundsPerModel:2, modelsStart:5, offTable:false, turn:turn(), pointsCost:100 }
+    ]};
+    st.battle = battle;
+    // Player fight: SM attacks TYR
+    const res = dom.window.__startPlayerAttack(battle,'a','d',0);
+    assert(res && res.ok, 'player attack starts');
+    let p = battle.pending; assert(p && p.kind==='hit', 'hit pending');
+    dom.window.__resolveHitRoll(battle,p,Array(p.count).fill(6));
+    p = battle.pending; assert(p && p.kind==='wound', 'wound pending');
+    dom.window.__resolveWoundRoll(battle,p,Array(p.count).fill(6));
+    // TYR saves auto-resolved by app; TYR should have riposted (or logged reason)
+    const logs = () => (battle.log||[]).map(e=>e.text||'');
+    const riposteLogs = logs().filter(t=>/riposte/i.test(t));
+    assert(riposteLogs.length > 0, 'riposte TYR d?clench?e');
+    // Resolve SM save from TYR riposte if pending
+    if (battle.pending && battle.pending.kind === 'save') {
+      const s2 = battle.pending; dom.window.__resolveSaveRoll(battle,s2,Array(s2.count).fill(6));
+    }
+    assert(!battle.pending, 'no pending after riposte resolved');
+    // Transition to TYR turn (real flow) then TYR fight phase should still let TYR fight in its own phase
+    battle.playerStep = 'done';
+    dom.window.__endPlayerTurn(battle);
+    assert(battle.phase === 'tyranid', 'tyranid phase after player turn');
+    dom.window.__runTyranidPhase(battle);
+    // if SM save pending from TYR phase attacks, resolve it
+    let guard=0;
+    while (battle.pending && guard++ < 10) {
+      const p3=battle.pending; if (p3.kind==='save') dom.window.__resolveSaveRoll(battle,p3,Array(p3.count).fill(1)); else break;
+      if (battle._fightResponse) { battle._fightResponse=null; } // do not block test
+      dom.window.__continueTyranidPhase(battle);
+    }
+    const foughtLog = logs().filter(t=>/TYR Claws attaque/i.test(t));
+    assert(foughtLog.length >= 2, 'TYR attacked in riposte and in its own fight phase (count='+foughtLog.length+')');
+    dom.window.close();
+  });
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed > 0 ? 1 : 0);
 }

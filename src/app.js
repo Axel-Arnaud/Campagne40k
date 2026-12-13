@@ -7,7 +7,7 @@
   var C = window.FFHMCampaign;
   var boot = window.__BOOT__ || {};
   var rules = boot.rules || { detachments: [], datasheets: [], missions: [], meta: {} };
-  var overrides = boot.overrides || { leaders: [], options: {}, points: {}, capLimits: {} };
+  var overrides = boot.overrides || { leaders: [] };
 
   var STORAGE_KEY = 'ffh-mind.battle.v5'; // legacy key kept to avoid data loss
   var UI_KEY = 'ffh-mind.ui.v1';
@@ -108,13 +108,11 @@
   function getDatasheet(id) { return (rules.datasheets || []).find(function (d) { return d.id === id; }) || null; }
   function missionList() { return rules.missions || []; }
   function getMission(id) { var ms = missionList(); return ms.find(function (m) { return m.id === id; }) || ms[0] || null; }
-  function currentMission() { return getMission(state.battle && state.battle.missionId) || getMission(state.ui.selectedMissionId) || getMission('m1'); }
   function getDetachment(id) {
   var list = rules.detachments || [];
   return list.find(function (d) { return d.id === id; }) || null;
 }
   function getModelStat(unit, stat, fallback) { var ds = getDatasheet(unit.datasheetId); if (!ds || !ds.models || !ds.models[0]) return fallback; var v = ds.models[0][stat]; return v === undefined || v === null ? fallback : v; }
-  function pickWeapon(ds, type) { if (!ds || !ds.weapons) return null; return ds.weapons.find(function (w) { return w.type === type; }) || null; }
   function modelsAlive(unit) { return E.modelsAlive(unit); }
   function isAlive(unit) { return E.isAlive(unit); }
   function TW() { var t = state.battle && state.battle.table; return (t && Number(t.w)) || E.TABLE_W; }
@@ -521,7 +519,6 @@
     return offsets; // ne pas muter l'unité pendant le rendu
   }
   function snapInches(v) { return Math.round(v / SNAP) * SNAP; }
-  function boardToInches(pos) { return { x: pos.x / 100 * TW(), y: pos.y / 100 * TH() }; }
   function inchesToBoard(ix, iy) { return { x: E.clamp(ix / TW() * 100, 0, 100), y: E.clamp(iy / TH() * 100, 0, 100) }; }
   /** Positions en pouces d'un marqueur (repère table : origine haut-gauche). */
   function unitInches(u) { return { x: u.pos.x / 100 * TW(), y: u.pos.y / 100 * TH() }; }
@@ -547,8 +544,6 @@
    */
   function reserveTraitsOf(unit) { return E.reserveTraits(getDatasheet(unit && unit.datasheetId)); }
   function unitInReserve(unit) { return !!(unit && unit.offTable && unit.reserve); }
-  function onTableUnits(b) { return ((b && b.units) || []).filter(function (u) { return isAlive(u) && !u.offTable; }); }
-
   function abilitySourceName(unit, re) {
     var ds = getDatasheet(unit && unit.datasheetId);
     var list = (ds && ds.abilities) || [];
@@ -1931,6 +1926,19 @@
     });
   }
 
+  /** Reset "a combattu" une fois par phase de Combat (défensif : transitions/rechargements). */
+  function ensureFightPhase(battle, side) {
+    if (!battle) return;
+    var key = String(battle.round || 0) + ':' + String(side || '');
+    if (battle._fightPhaseKey === key) return;
+    battle._fightPhaseKey = key;
+    (battle.units || []).forEach(function (u) {
+      if (!u || u.offTable) return;
+      E.ensureTurnFlags(u);
+      u.turn.fought = false;
+    });
+  }
+
   function resetBattle() {
     state.battle = null;
     state.ui.selectedUnitId = null;
@@ -2019,12 +2027,6 @@
       return { ok: false, reason: 'Déploiement impossible dans un obstacle infranchissable (' + T.TYPES[inside.type].label + ').' };
     }
     return { ok: true };
-  }
-
-  function movementLimit(unit, mode) {
-    var base = getMove(unit);
-    if (mode === 'advance') return base + 6; // max possible shown; actual requires roll
-    return base;
   }
 
   function startDrag(unitId, pointerId, boardEl) {
@@ -2278,31 +2280,6 @@
   }
 
   /** Longueur du plus court trajet en décor (ligne, coudes ou courbe lissée), ou null. */
-  function routeDistanceAroundTerrain(fromIn, toIn, flying, remaining) {
-    var directDistance = E.distPointsInches(fromIn, toIn, tableOf());
-    var terrain = terrainOf();
-    var landed = !flying && T.insideTerrain(toIn, terrain);
-    var destinationBlocked = !!(landed && (T.TYPES[landed.type] || {}).blocksMovement);
-    var directBlocked = !flying && T.movementBlocked(fromIn, toIn, terrain, { flying: false }).blocked;
-    if (!directBlocked && !destinationBlocked) return directDistance;
-    if (flying) return directDistance;
-
-    var raw = T.findPath(fromIn, toIn, tableOf(), terrain, { flying: false, cell: 1 });
-    if (!raw || !raw.length) return null;
-    var points = raw.slice();
-    points[0] = { x: fromIn.x, y: fromIn.y };
-    points[points.length - 1] = { x: toIn.x, y: toIn.y };
-    if (!routeClear(points, terrain, flying)) return null;
-    if (destinationBlocked) return null;
-    return routeLength(points);
-  }
-
-  /**
-   * Trajet réel (pouces) d'un déplacement : ligne droite quand elle est libre,
-   * détour quand le terrain bloque, tronqué au budget restant. Utilisé à
-   * l'identique par l'aperçu (glisser) et la validation (relâcher), pour que
-   * la distance affichée soit exactement celle qui est validée.
-   */
   function planMoveRoute(battle, unit, startPos, destPos, mode, remaining) {
     var t = battle.table || tableOf();
     var tw = Number(t.w) > 0 ? Number(t.w) : TW();
@@ -2465,12 +2442,6 @@
     state.ui.pendingInput = '';
   }
   function clearPending(battle) { battle.pending = null; state.ui.pendingInput = ''; }
-
-  function needPlayerRoll(battle, spec) {
-    // spec: { kind, label, count, unitId, context... }
-    setPending(battle, spec);
-    save(); render();
-  }
 
   function submitPendingRoll() {
     var b = state.battle;
@@ -2746,6 +2717,8 @@
     logEvent(battle, 'Résolution bloquée : ' + (reason || 'expression de dé invalide') + '. Aucun dégât appliqué.');
     var resumeTyr = !!(p && (p.isTyrAttack || p.resumeTyrAfterFightResponse) && battle.phase === 'tyranid' && Array.isArray(battle._tyrQueue));
     clearPending(battle);
+    maybeTriggerFightBack(battle, p);
+    if (battle.pending) { save(); render(); return; }
     if (battle._fightResponse) { save(); render(); return; }
     if (resumeTyr) {
       continueTyranidPhase();
@@ -2977,6 +2950,9 @@
       // clear tyranid movement trails when entering shooting phase
       b.tyrMoveTrails = [];
     }
+    if (b.playerStep === 'fight') {
+      ensureFightPhase(b, 'SM');
+    }
     if (b.playerStep === 'moral') {
       var needs = startMoralRolls(b, 'SM');
       if (needs) return; // pending moral rolls
@@ -3014,6 +2990,7 @@
         }
       } else {
         // player was first, now tyranids
+        beginSideTurn(b, 'TYR');
         b.phase = 'tyranid'; b.tyrPhaseResolvedRound = 0;
         logEvent(b, 'Tour Tyranide (Round ' + b.round + ').');
       }
@@ -3131,14 +3108,6 @@
     battle.units.forEach(function (other) { if (other.side === unit.side || !isAlive(other) || other.offTable) return; var d = distInches(unit, other); if (d < bestD) { bestD = d; best = other; } });
     return best ? { unit: best, dist: bestD } : null;
   }
-  function nearestUncontrolledObjective(battle, unit) {
-    var best = null; var bestD = Infinity;
-    (battle.objectives || []).forEach(function (obj) { if (obj.holder === unit.side) return; var d = distToPointInches(unit, obj); if (d < bestD) { bestD = d; best = obj; } });
-    if (!best) (battle.objectives || []).forEach(function (obj) { var d = distToPointInches(unit, obj); if (d < bestD) { bestD = d; best = obj; } });
-    return best ? { obj: best, dist: bestD } : null;
-  }
-
-  /** Plus longue portée de tir utilisable par l'unité (Assault si avancée). */
   function maxShootRange(unit) {
     var ds = getDatasheet(unit.datasheetId);
     if (!ds || !Array.isArray(ds.weapons)) return 0;
@@ -3716,11 +3685,16 @@
       var range = parseInt(String(weapon.range || '0').replace(/[^0-9]/g, ''), 10) || 0;
       if (unitEdgeInches(attacker, target) > range) return false;
     } else if (unitEdgeInches(attacker, target) > E.RULES.engagementHorizontal) {
+      logEvent(battle, uName(attacker) + ' : cible hors de portée d\'engagement, attaque de mêlée impossible.');
       return false;
     }
 
     var attacksRoll = rollAttacks(weapon, modelsAlive(attacker), battle);
-    if (!attacksRoll.ok) return false;
+    if (!attacksRoll.ok) {
+      logEvent(battle, uName(attacker) + ' : attaque impossible (' + (attacksRoll.error || 'profil d\'arme invalide') + ').');
+      return false;
+    }
+    if (opts) opts.attackRolled = true;
     var attacks = attacksRoll.value;
     logEvent(battle, 'Attaques: ' + attacks + ' (A=' + (weapon.A || '-') + ', modèles=' + modelsAlive(attacker) + ').');
     var hitOn = E.parseTarget(weapon.type === 'Melee' ? weapon.WS : weapon.BS);
@@ -3762,7 +3736,10 @@
     logEvent(battle, 'Sauvegardes: [' + saveRolls.join(',') + '] => ' + failed + ' non sauvegardée(s).');
     if (failed > 0) {
       var dmgR = rollDamageExpr(weapon.D, failed, battle);
-      if (!dmgR.ok) return false;
+      if (!dmgR.ok) {
+        logEvent(battle, uName(attacker) + ' : résolution des dégâts impossible (' + (dmgR.error || 'expression invalide') + ').');
+        return false;
+      }
       var dealt = applyDamageWithAttached(battle, target, dmgR.value, attacker);
       logEvent(battle, 'Dégâts: ' + dealt + ' (D=' + (weapon.D || '-') + ') dans ' + uName(target) + " (garde du corps d'abord, leader ensuite).");
     }
@@ -3855,6 +3832,7 @@
     b.tyrMoveTrails = [];
     b._tyrShootStarted = false;
     b._tyrAwaitRapid = false;
+    ensureFightPhase(b, 'TYR');
     // Réserves tyranides : l'IA décide qui arrive, où et quand (journalisé).
     tyranidReserveArrivals(b);
     // Niveau 1 : plan collectif de la Ruche, calculé avant toute activation.
@@ -4203,8 +4181,15 @@
     if (!attacker || !target || !isAlive(attacker) || !isAlive(target)) return { paused: false };
     E.ensureTurnFlags(target);
     E.ensureTurnFlags(attacker);
-    if (!E.canFight(target, battle)) return { paused: false };
-    if (unitEdgeInches(target, attacker) > E.RULES.engagementHorizontal) return { paused: false };
+    if (!E.canFight(target, battle)) {
+      if (target.turn.fought) logEvent(battle, uName(target) + ' a déjà combattu dans cette phase de combat (1 riposte max par phase).');
+      else if (!E.isEngaged(target, battle)) logEvent(battle, uName(target) + ' ne peut pas riposter : plus engagée au corps à corps.');
+      return { paused: false };
+    }
+    if (unitEdgeInches(target, attacker) > E.RULES.engagementHorizontal) {
+      logEvent(battle, uName(target) + ' ne peut pas riposter : cible hors portée d\'engagement.');
+      return { paused: false };
+    }
     if (target.side === 'TYR') {
       logEvent(battle, uName(target) + ' riposte en mêlée contre ' + uName(attacker) + ' (1 riposte).');
       aiFightBack(battle, target, attacker);
@@ -4241,8 +4226,13 @@
       defender.turn.fought = true;
       return false;
     }
-    var suspended = tyrAutoAttack(battle, defender, target, weapon, { isFightResponse: true });
-    defender.turn.fought = true;
+    var o = { isFightResponse: true, attackRolled: false };
+    var suspended = tyrAutoAttack(battle, defender, target, weapon, o);
+    if (o.attackRolled || suspended || battle.pending || battle._fightResponse) {
+      defender.turn.fought = true;
+    } else {
+      logEvent(battle, uName(defender) + ' : riposte non effectuée (attaque non lancée).');
+    }
     return !!(suspended || battle.pending || battle._fightResponse);
   }
 
@@ -4268,8 +4258,13 @@
       unit.turn.fought = true;
       return false;
     }
-    var suspended = tyrAutoAttack(battle, unit, target, weapon);
-    unit.turn.fought = true;
+    var o = { isFightResponse: false, attackRolled: false };
+    var suspended = tyrAutoAttack(battle, unit, target, weapon, o);
+    if (o.attackRolled || suspended || battle.pending || battle._fightResponse) {
+      unit.turn.fought = true;
+    } else {
+      logEvent(battle, uName(unit) + ' : attaque de mêlée non effectuée (cible hors portée / profil invalide).');
+    }
     return !!(suspended || battle.pending || battle._fightResponse);
   }
 

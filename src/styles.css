@@ -140,9 +140,6 @@ p { margin: 8px 0; }
 .score.sm { color: var(--sm); }
 .score.tyr { color: var(--tyr); }
 
-.obj-row { display: flex; justify-content: space-between; gap: 10px; padding: 4px 0; border-bottom: 1px solid #223041; }
-.obj-row:last-child { border-bottom: 0; }
-.obj-name { font-weight: 600; }
 
 .board {
   position: relative;
@@ -222,8 +219,6 @@ p { margin: 8px 0; }
   cursor: pointer;
 }
 .choice input[type="checkbox"] { margin-top: 4px; accent-color: var(--accent); width: 20px; height: 20px; flex: none; }
-.choice-inline { display: inline-flex; align-items: center; gap: 6px; min-height: var(--tap); cursor: pointer; }
-.choice-inline input { accent-color: var(--accent); width: 18px; height: 18px; }
 /* Builder pré-bataille : carte d'unité pleine largeur, options lisibles en petite fenêtre */
 .choice-block { border: 1px solid var(--line); border-radius: 10px; background: var(--bg-2); padding: 10px; margin-bottom: 10px; min-width: 0; }
 .choice-block > .choice { margin-bottom: 0; }
@@ -234,11 +229,9 @@ p { margin: 8px 0; }
 .count-stepper { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .count-stepper .input-count { flex: 1 1 90px; width: auto; }
 
-.roster-box { margin: 10px 0; }
 .error { color: var(--danger); min-height: 1.2em; margin: 8px 0; font-size: 14px; }
 .list { margin: 8px 0; padding-left: 20px; }
 .list li { margin: 4px 0; }
-.pos-row { margin-top: 8px; }
 
 .footnote { color: var(--muted); font-size: 11px; text-align: center; padding: 18px 10px 10px; }
 
@@ -286,7 +279,6 @@ p { margin: 8px 0; }
 .move-line { stroke: rgba(255,255,255,0.8); stroke-width: 0.25; stroke-dasharray: 0.8 0.6; }
 .move-ghost { fill: rgba(80,200,255,0.25); stroke: rgba(80,200,255,0.95); stroke-width: 0.25; }
 .marker-ghost { opacity: 0.45; filter: saturate(0.3); pointer-events: none; }
-.deploy-hint { color: #c9a86a; }
 
 .tyr-trail { stroke: rgba(210,90,255,0.9); stroke-width: 0.35; stroke-dasharray: 1 0.7; }
 .tyr-trail-start { fill: rgba(210,90,255,0.25); stroke: rgba(210,90,255,0.9); stroke-width: 0.2; }
@@ -366,7 +358,7 @@ p { margin: 8px 0; }
 
 /* Print */
 @media print {
-  .app-header, .app-footer, .footnote, .zoom-row, button, .no-print { display: none !important; }
+  .app-header, .footnote, .zoom-row, button { display: none !important; }
   .main { padding: 0 !important; }
   .card { box-shadow: none !important; border: 1px solid #ccc !important; background: #fff !important; color: #111 !important; }
   .printable, .printable * { color: #111 !important; }
@@ -447,7 +439,7 @@ p { margin: 8px 0; }
 
 /* Print */
 @media print {
-  .app-header, .app-footer, .footnote, .zoom-row, button, .no-print { display: none !important; }
+  .app-header, .footnote, .zoom-row, button { display: none !important; }
   .main { padding: 0 !important; }
   .card { box-shadow: none !important; border: 1px solid #ccc !important; background: #fff !important; color: #111 !important; }
   .printable, .printable * { color: #111 !important; }

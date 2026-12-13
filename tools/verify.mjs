@@ -199,6 +199,12 @@ ${app}`;
   // overrides binding
   ok('overrides.sourceHash matches', overrides.sourceHash === rules.meta.hashSha256);
   ok('overrides.sourceVersion matches', overrides.sourceVersion === rules.meta.sourceVersion);
+  const dsIds = new Set((rules.datasheets || []).map((d) => String(d.id)));
+  const badLeaderRefs = (overrides.leaders || []).filter((l) => !dsIds.has(String(l.leaderId)) || !dsIds.has(String(l.attachedId)));
+  ok('override leader refs exist in datasheets', badLeaderRefs.length === 0, badLeaderRefs.slice(0,3).map((l)=>l.leaderId+'->'+l.attachedId).join(','));
+  ok('melee weapons have WS', (rules.datasheets || []).every((d) => (d.weapons || []).filter((w) => w.type === 'Melee').every((w) => typeof w.WS === 'string' && w.WS.includes('+'))));
+  ok('ranged weapons have BS', (rules.datasheets || []).every((d) => (d.weapons || []).filter((w) => w.type === 'Ranged').every((w) => typeof w.BS === 'string' && (w.BS.includes('+') || w.BS === '-'))));
+  ok('datasheet points match min cost option', (rules.datasheets || []).every((d) => { const cs=(d.costOptions||[]).map((c)=>Number(c.cost)||0).filter((n)=>n>0); return !cs.length || d.points===Math.min(...cs); }));
 
   // HTML / CSP / security
   ok('template has tokens', ['__STYLES__', '__BOOT__', '__APP__', '__CSP__'].every((t) => template.includes(t)));

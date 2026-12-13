@@ -1,6 +1,6 @@
 {
+  "sourceHash": "4e67625ffc6eb1e29a347923b7085a93af5014fc4e9959577ed71d1cdead536c",
   "sourceVersion": "2026-12-12 23:11:07",
-  "sourceHash": "551f79b18fd85555862dfceabf730a7f4c240b89f0e9255be8d15d9bebc378e7",
   "leaders": [
     {
       "leaderId": "000000460",
@@ -179,8 +179,5 @@
       "attachedId": "000003698"
     }
   ],
-  "options": {},
-  "points": {},
-  "capLimits": {},
   "note": "Leader attachments from Wahapedia Datasheets_leader.csv; LEADER only (not SUPPORT); filtered to embedded datasheets."
 }

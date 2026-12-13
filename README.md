@@ -51,20 +51,20 @@ conserve la progression de campagne.
   (visible sur la carte campagne et dans le setup, prioritÃ©s de tir ajustÃ©es, jamais les dÃ©s).
   **4 difficultÃ©s** (Facile / Standard / Difficile / Ruche implacable) rÃ¨glent la profondeur du plan,
   jamais les dÃ©s. Les Tyranides sont contrÃ´lÃ©es par l'app : **pas de dÃ©tachement Tyranide Ã  choisir**.
-- **Réserves 11e (générique, piloté par les fiches)** : le joueur peut placer des unités SM en
-  réserve initiale au builder (plafond 50 % des points d'armée, jauge permanente). Les unités en
-  réserve sont hors table (invisibles sur la carte) jusqu'à leur arrivée : **Ingress** à 6" max d'un
-  bord de table et strictement à plus de 8" d'un ennemi (zone adverse interdite avant le round 3),
-  **Deep Strike** n'importe où mais strictement à plus de 8" d'un ennemi. Arrivée dès le round 2,
-  obligatoire avant la fin du round 3 pour les réserves initiales (sinon détruites). Le
-  **Teleport Homer** (Deathwing Knights, lu depuis la fiche) permet une arrivée à 3" d'un token posé
-  au déploiement ; le token est retiré si un ennemi finit à 1" ou lors de l'arrivée. Les unités avec
+- **Rï¿½serves 11e (gï¿½nï¿½rique, pilotï¿½ par les fiches)** : le joueur peut placer des unitï¿½s SM en
+  rï¿½serve initiale au builder (plafond 50 % des points d'armï¿½e, jauge permanente). Les unitï¿½s en
+  rï¿½serve sont hors table (invisibles sur la carte) jusqu'ï¿½ leur arrivï¿½e : **Ingress** ï¿½ 6" max d'un
+  bord de table et strictement ï¿½ plus de 8" d'un ennemi (zone adverse interdite avant le round 3),
+  **Deep Strike** n'importe oï¿½ mais strictement ï¿½ plus de 8" d'un ennemi. Arrivï¿½e dï¿½s le round 2,
+  obligatoire avant la fin du round 3 pour les rï¿½serves initiales (sinon dï¿½truites). Le
+  **Teleport Homer** (Deathwing Knights, lu depuis la fiche) permet une arrivï¿½e ï¿½ 3" d'un token posï¿½
+  au dï¿½ploiement ; le token est retirï¿½ si un ennemi finit ï¿½ 1" ou lors de l'arrivï¿½e. Les unitï¿½s avec
   aptitude de repositionnement explicite (ex. Le Lion *Mist-wreathed Shadow Realms*, Red Terror
-  *Subterranean Hunter*, lues depuis la fiche) peuvent retourner en réserves puis revenir. Fenêtre
-  **Rapid Ingress** côté joueur avant les tirs tyranides (sans gestion de PC). L'IA tyranide décide
-  elle-même les réserves initiales et les arrivées (positions validées, raisons journalisées).
-- **Mouvement** : aperçu et validation mesurent le même trajet ; un trajet légèrement au-delà du
-  budget restant est tronqué au maximum autorisé au lieu d'être annulé.
+  *Subterranean Hunter*, lues depuis la fiche) peuvent retourner en rï¿½serves puis revenir. Fenï¿½tre
+  **Rapid Ingress** cï¿½tï¿½ joueur avant les tirs tyranides (sans gestion de PC). L'IA tyranide dï¿½cide
+  elle-mï¿½me les rï¿½serves initiales et les arrivï¿½es (positions validï¿½es, raisons journalisï¿½es).
+- **Mouvement** : aperï¿½u et validation mesurent le mï¿½me trajet ; un trajet lï¿½gï¿½rement au-delï¿½ du
+  budget restant est tronquï¿½ au maximum autorisï¿½ au lieu d'ï¿½tre annulï¿½.
 - **Non-superposition Tyranides** : sÃ©paration des bases (`modelPositions` + `modelsOverlap`),
   placement initial, rÃ©serves, mouvements, charges et fallback `repairTyranidSeparation` ;
   `Fly` ne dispense pas de finir sur une case/modÃ¨le libre ; `blockedPoints` enrichit A* ;
@@ -106,8 +106,8 @@ tools/build.mjs   â€” assemble index.html + CSP 3 hashes + PWA (sw.js, manifest,
 node tools\build.mjs            # rebuild index.html, sw.js, manifest, icÃ´nes (dÃ©terministe)
 node tools\refresh.mjs --selftest
 node tools\refresh.mjs           # rÃ©gÃ©nÃ¨re data/rules.json + rebind overrides (rÃ©seau)
-node tools\verify.mjs           # 113 checks (donnÃ©es, structure, CSP, offline, dÃ©terminisme)
-tools\run-dom-tests.cmd         # 32 tests jsdom (jsdom dans %TEMP%\opencode\node_modules)
+node tools\verify.mjs           # 117 checks (donnÃ©es, structure, CSP, offline, dÃ©terminisme)
+tools\run-dom-tests.cmd         # 35 tests jsdom (jsdom dans %TEMP%\opencode\node_modules)
 ```
 
 ## Fichiers gÃ©nÃ©rÃ©s

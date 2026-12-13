@@ -228,7 +228,6 @@ function mapWeapon(r) {
 
 function buildRules(files, missionsDoc) {
   const rec = (name) => toRecords(files.get(name).text);
-  const factionName = new Map(rec('Factions.csv').map((f) => [f.faction_id, f.name]));
   const TYR_FACTION = 'TYR';
 
   const mapBy = (rows, key) => {
@@ -286,22 +285,21 @@ function buildRules(files, missionsDoc) {
       id: r.id,
       name: r.faction_id === 'SM' ? (PROJECT_SM[r.id] || r.name) : r.name,
       faction: r.faction_id,
-      factionName: factionName.get(r.faction_id) || r.faction_id,
       role: String(r.role || '').includes('Character') ? 'Character' : (String(r.role || '').toLowerCase().includes('battleline') ? 'Battleline' : 'Other'),
       roleLabel: r.role || '',
       points,
       costOptions: costs.length ? costs : [{ models: composition || '', cost: points }],
       models: models.length ? models : [{ name: r.name, M: '6"', T: 4, SV: '5+', W: 1, LD: '7+', OC: 1, INV: null }],
       weapons: weapons.length ? weapons : [{ id: 'unarmed', name: 'Unarmed', type: 'Melee', range: null, A: '1', WS: '5+', S: '3', AP: '0', D: '1', keywords: [] }],
-      weaponOptions: [],
-      optionsRaw: (optionsBySheet.get(r.id) || []).map((o) => ({ text: htmlToText(o.description || o.name || ''), type: o.type || '' })).filter((o) => o.text),
       abilities: sheetAbilities(r.id),
       keywords,
       composition,
-      ai: null,
-      sourceUrl: r.link || ''
+      ai: null
     };
-    if (r.faction_id === TYR_FACTION) sheet.ai = aiForSheet(sheet);
+    if (r.faction_id === TYR_FACTION) {
+      const ai = aiForSheet(sheet);
+      sheet.ai = { priority: ai.priority };
+    }
     return sheet;
   }).sort((a, b) => a.faction.localeCompare(b.faction) || a.name.localeCompare(b.name));
 
@@ -334,7 +332,6 @@ function buildRules(files, missionsDoc) {
     const dpNumber = dpRaw === '' ? null : Number(dpRaw);
     return {
       id, name: d.name, faction: d.faction_id,
-      factionName: factionName.get(d.faction_id) || d.faction_id,
       // 11e Detachment Points. Boarding Actions can have no DP in the
       // regular matched-play CSV; keep null rather than inventing a cost.
       dp: Number.isFinite(dpNumber) ? dpNumber : null,
@@ -351,8 +348,6 @@ function buildRules(files, missionsDoc) {
     edition: 'Warhammer 40,000 11e',
     source: BASE_URL,
     sourceVersion,
-    lastUpdateSource: sourceVersion,
-    sourceHash: '',
     license: 'Wahapedia snapshot; see PROVENANCE. Offline.',
     attribution: 'Données Wahapedia (wh40k11ed). Règles officielles 11e. Flame Bearers = proxys du chapitre.',
     generatedAt,
@@ -363,7 +358,6 @@ function buildRules(files, missionsDoc) {
 
   const rules = {
     meta,
-    sourceHashes: Object.fromEntries([...files.values()].map((f) => [f.name, { sha256: f.sha256, bytes: f.bytes.length }])),
     campaign: (missionsDoc && missionsDoc.campaign) || null,
     missions: (missionsDoc && missionsDoc.missions) || [],
     detachments,
@@ -398,7 +392,7 @@ function extractLeaderAttachments(files, rules) {
 async function rebindOverrides(rules, overridesPath, leaders) {
   let cur = { version: 1, sourceHash: '', sourceVersion: '', leaders: [], options: {}, points: {}, capLimits: {} };
   try { cur = JSON.parse(await readFile(overridesPath, 'utf8')); } catch {}
-  const next = { ...cur, sourceHash: rules.meta.hashSha256, sourceVersion: rules.meta.sourceVersion };
+  const next = { sourceHash: rules.meta.hashSha256, sourceVersion: rules.meta.sourceVersion, leaders: cur.leaders || [], ...(cur.note ? { note: cur.note } : {}) };
   if (leaders !== undefined) next.leaders = leaders;
   await writeFile(overridesPath, JSON.stringify(next, null, 2) + '\n', 'utf8');
 }
