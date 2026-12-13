@@ -139,7 +139,8 @@
    * @returns {object} {kind, targetId, objId, reason, score, profile}
    */
   function decide(w) {
-    var prof = w.profile || PROFILES.SWARM;
+    // w.profile peut être un id string ('SWARM', chemin app via aiWorld) ou un objet profil (tests).
+    var prof = (w.profile && typeof w.profile === 'object') ? w.profile : (PROFILES[w.profile] || PROFILES.SWARM);
     var cands = [];
     var move = Math.max(0, Number(w.move) || 6);
     var diff = String(w.difficulty || 'normal');

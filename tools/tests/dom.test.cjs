@@ -202,6 +202,45 @@ async function main() {
     dom.window.close();
   });
 
+  await test('tyranid phase through aiWorld really moves out-of-range units (string profile path)', async () => {
+    const dom = new JSDOM(html, { runScripts: 'dangerously', resources: 'usable', url: 'http://localhost/' });
+    await new Promise((r) => setTimeout(r, 80));
+    const win = dom.window;
+    const doc = win.document;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    clickByText(doc, 'Nouvelle bataille');
+    await sleep(30);
+    const sel = doc.querySelector('#first-turn-sel');
+    if (sel) { sel.value = 'TYR'; sel.dispatchEvent(new win.Event('change', { bubbles: true })); }
+    clickByText(doc, 'Lancer la bataille');
+    await sleep(30);
+    clickByText(doc, 'Valider le déploiement');
+    await sleep(30);
+    const readBattle = () => JSON.parse(win.localStorage.getItem('ffh-mind.battle.v5') || '{}');
+    const before = readBattle();
+    const posBefore = {};
+    (before.units || []).filter((u) => u.side === 'TYR').forEach((u) => { posBefore[u.id] = { x: u.pos.x, y: u.pos.y }; });
+    assert(Object.keys(posBefore).length >= 1, 'tyranid units deployed');
+    const sim = Array.from(doc.querySelectorAll('button')).find((b) => b.textContent.includes('Simuler la phase Tyranide'));
+    assert(sim, 'simulate button exists');
+    sim.click();
+    await sleep(60);
+    const after = readBattle();
+    const tw = (after.table && after.table.w) || 44;
+    const th = (after.table && after.table.h) || 30;
+    let maxMoved = 0;
+    (after.units || []).filter((u) => u.side === 'TYR' && posBefore[u.id]).forEach((u) => {
+      const b = posBefore[u.id];
+      const dIn = Math.hypot((u.pos.x - b.x) / 100 * tw, (u.pos.y - b.y) / 100 * th);
+      if (dIn > maxMoved) maxMoved = dIn;
+    });
+    assert(maxMoved > 4, 'at least one tyranid unit really moved >4" out of range, max=' + maxMoved.toFixed(1));
+    const logText = (after.log || []).map((e) => e.text || e.message || '').join('\n');
+    assert(!/NaN/.test(logText), 'no NaN scores in tyranid journal');
+    assert(/Mouvement de|Avance de/.test(logText), 'movement journal entries present');
+    dom.window.close();
+  });
+
   await test('eligible leader can attach to a bodyguard and shares its position', async () => {
     const dom = new JSDOM(html, { runScripts: 'dangerously', resources: 'usable', url: 'http://localhost/' });
     await new Promise((r) => setTimeout(r, 80));
@@ -366,6 +405,78 @@ async function main() {
     assert(support && bodyguard, 'support and bodyguard created');
     assert(support.attachedTo === bodyguard.id, 'support attached to selected bodyguard');
     assert(support.leaderRole === 'Support', 'attached role recorded as Support, got ' + support.leaderRole);
+    assert(doc.body.textContent.includes('Support :'), 'roster flag shows the Support role (not Leader)');
+    dom.window.close();
+  });
+
+  await test('campaign pool name preloads in picker and can be cleared back to official name', async () => {
+    const seededCampaign = {
+      version: 2, campaignId: 'ruche-de-cendre', missionIndex: 1, requisition: 0, results: {},
+      pool: [{
+        datasheetId: '000000231', instanceId: 'unit-000000231#1', name: 'Deathwing Knights',
+        displayName: 'Garde Vet', customName: 'Garde Vet', xp: 10, rank: 'recrue',
+        woundsBonus: 0, kills: 0, missions: 1, honours: [], casualty: false
+      }, {
+        datasheetId: '000000231', instanceId: 'unit-000000231#2', name: 'Deathwing Knights',
+        displayName: 'Garde Beta', customName: 'Garde Beta', xp: 4, rank: 'recrue',
+        woundsBonus: 0, kills: 0, missions: 1, honours: [], casualty: false
+      }],
+      hive: { threatLevel: 0, adaptations: [], losses: 0, survivors: 0, reinforcements: [], mutations: [], history: [] }
+    };
+    const dom = new JSDOM(html, {
+      runScripts: 'dangerously', resources: 'usable', url: 'http://localhost/',
+      beforeParse(w) { w.localStorage.setItem('ffh-mind.campaign.v1', JSON.stringify(seededCampaign)); }
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    const win = dom.window;
+    const doc = win.document;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    clickByText(doc, 'Nouvelle bataille');
+    await sleep(40);
+    function dwBlock() {
+      return Array.from(doc.querySelectorAll('.choice-block')).find((w) => {
+        const lab = w.querySelector('.label');
+        return lab && lab.textContent.includes('Deathwing Knights (');
+      });
+    }
+    let wrap = dwBlock();
+    assert(wrap, 'Deathwing Knights picker block');
+    const cb = wrap.querySelector('input[type="checkbox"]');
+    if (!cb.checked) { cb.checked = true; cb.dispatchEvent(new win.Event('change', { bubbles: true })); }
+    await sleep(40);
+    wrap = dwBlock();
+    let nameInputs = Array.from(wrap.querySelectorAll('input[type="text"]')).filter((i) => String(i.placeholder || '').includes('Nom officiel'));
+    assert(nameInputs.length === 1, 'one rename field at count 1, got ' + nameInputs.length);
+    assert(nameInputs[0].value === 'Garde Vet', 'pool custom name preloaded into picker, got "' + nameInputs[0].value + '"');
+    // Expansion après préchargement : le nouveau slot doit être préchargé depuis le pool (pas effacé au lancement).
+    const countInput = wrap.querySelector('input[type="number"]');
+    assert(countInput, 'count input in campaign picker');
+    countInput.value = '2';
+    countInput.dispatchEvent(new win.Event('input', { bubbles: true }));
+    countInput.dispatchEvent(new win.Event('change', { bubbles: true }));
+    await sleep(40);
+    wrap = dwBlock();
+    nameInputs = Array.from(wrap.querySelectorAll('input[type="text"]')).filter((i) => String(i.placeholder || '').includes('Nom officiel'));
+    assert(nameInputs.length === 2, 'two rename fields at count 2, got ' + nameInputs.length);
+    assert(nameInputs[1].value === 'Garde Beta', 'second pool name preloaded on expansion, got "' + nameInputs[1].value + '"');
+    nameInputs[0].value = '';
+    nameInputs[0].dispatchEvent(new win.Event('input', { bubbles: true }));
+    nameInputs[0].dispatchEvent(new win.Event('change', { bubbles: true }));
+    await sleep(20);
+    clickByText(doc, 'Lancer la bataille');
+    await sleep(50);
+    const saved = JSON.parse(win.localStorage.getItem('ffh-mind.battle.v5') || '{}');
+    const copies = (saved.units || []).filter((u) => u.datasheetId === '000000231');
+    assert(copies.length === 2, 'two Deathwing copies fielded, got ' + copies.length);
+    assert(!copies[0].customName, 'cleared picker name removes custom name in battle, got "' + copies[0].customName + '"');
+    assert(String(copies[0].displayName || '').indexOf('Garde Vet') === -1, 'official name restored after clearing');
+    assert(copies[1].customName === 'Garde Beta', 'expanded copy keeps its preloaded pool name, got "' + copies[1].customName + '"');
+    const savedCamp = JSON.parse(win.localStorage.getItem('ffh-mind.campaign.v1') || '{}');
+    const entry = (savedCamp.pool || []).find((e) => e.instanceId === 'unit-000000231#1');
+    assert(entry, 'pool entry still present');
+    assert(!entry.customName, 'pool custom name cleared by picker, got "' + entry.customName + '"');
+    const entry2 = (savedCamp.pool || []).find((e) => e.instanceId === 'unit-000000231#2');
+    assert(entry2 && entry2.customName === 'Garde Beta', 'second pool name preserved on expansion launch, got "' + (entry2 && entry2.customName) + '"');
     dom.window.close();
   });
 

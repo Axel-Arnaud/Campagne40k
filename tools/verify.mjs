@@ -99,6 +99,19 @@ ${app}`;
   ok('selectable datasheets have a positive unit cost', (rules.datasheets || []).filter((d) => d.faction === 'SM' || d.faction === 'TYR' || d.id === '000000856').every((ds) => (ds.costOptions || []).some((o) => Number(o.cost) > 0)));
   ok('app cost lookup uses costOptions (not legacy ds.costs)', app.includes('ds.costOptions') && app.includes('enhancementPoints('));
   ok('AI profiles define finite holdWeight', ai.includes('holdWeight:') && !ai.includes('prof.holdWeight +'));
+  ok('AI decide resolves string profile ids (app aiWorld path)', (() => {
+    try {
+      const A = require(path.join(ROOT, 'src', 'ai.js'));
+      const d = A.decide({
+        unit: { id: 't', x: 0, y: 15, side: 'TYR' }, profile: 'GUN', move: 6,
+        canShoot: false, canCharge: true,
+        enemies: [{ id: 'e', x: 36, y: 15, hasLoS: true, inRange: false, dist: 36, wounds: 10, value: 5 }],
+        objectives: [{ id: 'o', x: 22, y: 15, holder: 'TYR', dist: 22 }],
+        rand: () => 0.99, difficulty: 'normal'
+      });
+      return d.profile === 'GUN' && d.kind === 'advance' && isFinite(d.score);
+    } catch { return false; }
+  })());
   ok('overrides leaders include Leader and Support mappings', (() => {
     const byId = new Map((rules.datasheets || []).map((d) => [String(d.id), d]));
     const leaders = (overrides.leaders || []);
