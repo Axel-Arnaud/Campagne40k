@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b0f14">
 <meta name="color-scheme" content="dark">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; img-src 'self' data:; style-src 'sha256-d4nigCGsBMj4Hb0a7aHlSdpxq89msKKJRRRhrYd4rvo='; script-src 'self' 'sha256-67a2I18qNumkU72gnS3k9rEa3Qur3zXGL+atu6+irQ4=' 'sha256-sjMK1oqdi3h1DCv3Vc18ZRvaA8/guEMl1dcPAmsizdU='; worker-src 'self'; manifest-src 'self'; connect-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; img-src 'self' data:; style-src 'sha256-d4nigCGsBMj4Hb0a7aHlSdpxq89msKKJRRRhrYd4rvo='; script-src 'self' 'sha256-67a2I18qNumkU72gnS3k9rEa3Qur3zXGL+atu6+irQ4=' 'sha256-A0DPVbxc98KUZ00qbo1gMQoRKPxo0VQbyoKJUfZvWYE='; worker-src 'self'; manifest-src 'self'; connect-src 'self'">
 <title>FLAME BEARERS — HIVE MIND</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="apple-touch-icon" href="./icons/icon-192.png">
@@ -3300,6 +3300,14 @@ p { margin: 8px 0; }
   function tableOf() { return { w: TW(), h: TH() }; }
   function terrainOf() { return (state.battle && state.battle.terrain) || []; }
   function distInches(a, b) { return E.distInches(a, b, tableOf()); }
+  /** Distance en pouces entre deux points en coordonnées % de table. */
+  function distPctInches(a, b) {
+    var t = tableOf();
+    if (!a || !b || !isFinite(a.x) || !isFinite(a.y) || !isFinite(b.x) || !isFinite(b.y)) return Infinity;
+    var dx = (a.x - b.x) / 100 * t.w;
+    var dy = (a.y - b.y) / 100 * t.h;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
   // Règles (engagement, portée, charge, synapse) : socle-à-socle via l'empreinte d'unité.
   E.setEdgeDistanceFn(function (a, b, table) { return unitEdgeInches(a, b, table); });
   function distToPointInches(u, pt) { return E.distToPointInches(u, pt, tableOf()); }
@@ -3831,7 +3839,7 @@ p { margin: 8px 0; }
       facts.maxEdgeDistance = E.RESERVE.ingressEdge;
     }
     if (chosen === 'teleport') {
-      facts.teleportDistance = token ? distInches(token, pos) : null;
+      facts.teleportDistance = token ? distPctInches(token, pos) : null;
       facts.teleportRange = E.RESERVE.teleportRange;
     }
     var t = b.table || tableOf();
@@ -4026,7 +4034,25 @@ p { margin: 8px 0; }
       var res = validateReserveArrival(b, unit, suggested, mode);
       state.ui.reserveArrival.reasons = res.reasons;
     } else {
+      state.ui.reserveArrival.reasons = ['Aucune position légale trouvée automatiquement (bord, distance >8", zone, terrain ou superposition). Cliquez sur la table pour tester un point.'];
       logEvent(b, 'Aucune position d\'arrivée légale trouvée pour ' + uName(unit) + ' (mode ' + mode + ').');
+    }
+    render();
+  }
+
+  function setReserveArrivalMode(mode) {
+    var b = state.battle;
+    var st = state.ui.reserveArrival;
+    if (!b || !st) return;
+    var unit = b.units.find(function (u) { return u.id === st.unitId; });
+    if (!unit) return;
+    st.mode = mode;
+    var suggested = suggestReserveArrival(b, unit, mode);
+    st.pos = suggested;
+    if (suggested) {
+      st.reasons = validateReserveArrival(b, unit, suggested, mode).reasons;
+    } else {
+      st.reasons = ['Aucune position légale trouvée automatiquement pour le mode ' + mode + '. Cliquez sur la table pour tester un point.'];
     }
     render();
   }
@@ -4133,18 +4159,23 @@ p { margin: 8px 0; }
       card.appendChild(line);
     });
 
-    // Fenêtre Rapid Ingress : offerte une fois par round pendant le mouvement tyranide.
+    // Fenêtre Rapid Ingress : offerte une fois par round pendant la phase tyranide.
     if (b._tyrAwaitRapid && !state.ui.reserveArrival) {
       var rapids = rapidIngressCandidates(b);
       if (rapids.length) {
         var rapidBox = el('div', { className: 'subcard reserve-rapid' });
         rapidBox.appendChild(el('h3', { text: 'Rapid Ingress (round ' + b.round + ')' }));
-        rapidBox.appendChild(el('div', { className: 'small', text: 'Avant les tirs tyranides, une unité en réserve peut arriver (arrivée légale vérifiée, PC non gérés par l\'app).' }));
+        rapidBox.appendChild(el('div', { className: 'small', text: "Avant la suite de la phase tyranide, une unité SM en réserve peut arriver (arrivée légale vérifiée, PC non gérés par l'app)." }));
+        rapids.forEach(function (ru) {
+          var rrow = el('div', { className: 'row wrap' });
+          rrow.appendChild(el('span', { className: 'small', text: uName(ru) + ' — ' + (reserveTraitsOf(ru).deepStrike ? 'Deep Strike' : 'Ingress') + (teleportTokenFor(b, ru.id) ? ' / Teleport Homer' : '') }));
+          rrow.appendChild(btn('Faire arriver', {
+            className: 'primary small-btn',
+            onClick: function () { startReserveArrival(b, ru.id, { rapid: true }); }
+          }));
+          rapidBox.appendChild(rrow);
+        });
         var rapidRow = el('div', { className: 'row wrap' });
-        rapidRow.appendChild(btn('Faire arriver' + (rapids.length > 1 ? ' (' + rapids.length + ' éligibles)' : ''), {
-          className: 'primary small-btn',
-          onClick: function () { startReserveArrival(b, rapids[0].id, { rapid: true }); }
-        }));
         rapidRow.appendChild(btn('Continuer la phase tyranide', { className: 'small-btn ghost', onClick: function () { skipRapidIngress(); } }));
         rapidBox.appendChild(rapidRow);
         card.appendChild(rapidBox);
@@ -4160,13 +4191,30 @@ p { margin: 8px 0; }
       var stUnit = (b.units || []).find(function (u) { return u.id === st.unitId; });
       var box = el('div', { className: 'subcard reserve-placement' });
       box.appendChild(el('h3', { text: 'Arrivée : ' + (stUnit ? uName(stUnit) : 'unité') }));
+      var stTr = stUnit ? reserveTraitsOf(stUnit) : {};
+      var hasToken = stUnit && stTr.teleportHomer && teleportTokenFor(b, stUnit.id);
       var modeLabel = st.mode === 'deepstrike' ? 'Deep Strike' : (st.mode === 'teleport' ? 'Teleport Homer' : 'Ingress');
-      box.appendChild(el('div', { className: 'small', text: 'Mode : ' + modeLabel + (st.rapid ? ' (Rapid Ingress)' : '') + ' — cliquez sur la table pour choisir la position.' }));
+      if (hasToken && stTr.deepStrike) {
+        box.appendChild(el('div', { className: 'small', text: "Mode d'arrivée" + (st.rapid ? ' (Rapid Ingress)' : '') + ' : choisissez puis cliquez sur la table.' }));
+        var modeRow = el('div', { className: 'row wrap' });
+        modeRow.appendChild(btn('Teleport Homer', {
+          className: 'small-btn' + (st.mode === 'teleport' ? ' primary' : ''),
+          onClick: function () { setReserveArrivalMode('teleport'); }
+        }));
+        modeRow.appendChild(btn('Deep Strike', {
+          className: 'small-btn' + (st.mode === 'deepstrike' ? ' primary' : ''),
+          onClick: function () { setReserveArrivalMode('deepstrike'); }
+        }));
+        box.appendChild(modeRow);
+      } else {
+        box.appendChild(el('div', { className: 'small', text: 'Mode : ' + modeLabel + (st.rapid ? ' (Rapid Ingress)' : '') + ' — cliquez sur la table pour choisir la position.' }));
+      }
       if (st.pos) box.appendChild(el('div', { className: 'small muted', text: 'Position proposée : (' + Math.round(st.pos.x) + ', ' + Math.round(st.pos.y) + ').' }));
-      if (st.reasons && st.reasons.length) st.reasons.forEach(function (r) { box.appendChild(el('div', { className: 'small error', text: '• ' + r })); });
-      else box.appendChild(el('div', { className: 'small', text: 'Position légale.' }));
+      else box.appendChild(el('div', { className: 'small error', text: 'Aucune position légale trouvée automatiquement. Cliquez sur la table pour tester un point.' }));
+      if (st.reasons && st.reasons.length) st.reasons.forEach(function (r) { box.appendChild(el('div', { className: 'small error', text: 'X ' + r })); });
+      else if (st.pos) box.appendChild(el('div', { className: 'small', text: 'Position légale.' }));
       var row = el('div', { className: 'row wrap' });
-      row.appendChild(btn('Confirmer l\'arrivée', {
+      row.appendChild(btn("Confirmer l'arrivée", {
         className: 'primary small-btn',
         disabled: !st.pos || !!(st.reasons && st.reasons.length),
         onClick: function () { confirmReserveArrival(); }
@@ -4195,13 +4243,15 @@ p { margin: 8px 0; }
       entry.appendChild(el('div', { className: 'small muted', text: 'Fenêtre d\'arrivée : round ' + minR + (maxR ? ' à ' + maxR : '') + (u.reserve && u.reserve.countsAgainstLimit === false ? ' · hors limite des 50 %' : '') }));
 
       var row = el('div', { className: 'row wrap' });
-      var canArriveNow = (b.phase === 'player' && b.playerStep === 'move') || (side === 'TYR' && b.phase === 'tyranid');
+      var rapidWindow = !!(b._tyrAwaitRapid && side === 'SM' && b.phase === 'tyranid');
+      var canArriveNow = (side === 'SM' && ((b.phase === 'player' && b.playerStep === 'move') || rapidWindow))
+        || (side === 'TYR' && b.phase === 'tyranid');
       if (side === 'SM') {
         row.appendChild(btn('Faire arriver', {
           className: 'small-btn primary',
           disabled: !canArriveNow || !!b.pending || !!state.ui.reserveArrival,
-          title: canArriveNow ? 'Choisir la position d\'arrivée sur la table' : 'Les réserves arrivent à l\'étape Renforts de votre phase de Mouvement',
-          onClick: function () { startReserveArrival(b, u.id); }
+          title: canArriveNow ? 'Choisir la position d\'arrivée sur la table' : 'Les réserves arrivent à l\'étape Renforts de votre phase de Mouvement (ou via Rapid Ingress).',
+          onClick: function () { startReserveArrival(b, u.id, { rapid: rapidWindow }); }
         }));
         if (tr.teleportHomer && b.phase === 'deploy' && !teleportTokenFor(b, u.id) && !u.reserveTokenPlaced) {
           row.appendChild(btn('Poser le token', {
@@ -5047,7 +5097,11 @@ p { margin: 8px 0; }
   function beginSideTurn(battle, side) {
     battle.units.forEach(function (u) {
       if (u.side === side) {
-        u.turn = { moved: false, advanced: false, fellBack: false, shot: false, charged: false, fought: false, action: '', movedInches: 0, advanceRoll: 0, moveHistory: [] };
+        u.turn = { moved: false, advanced: false, fellBack: false, shot: false, charged: false, fought: false, chargeBlocked: false, action: '', movedInches: 0, advanceRoll: 0, moveHistory: [] };
+      } else {
+        E.ensureTurnFlags(u);
+        // La phase de combat du camp actif peut déclencher une riposte adverse (1 attaque = 1 riposte).
+        u.turn.fought = false;
       }
     });
   }
@@ -5739,6 +5793,7 @@ p { margin: 8px 0; }
       hitOn = hitOn + 1; // empire du BS de 1 (officiel 11e)
     }
 
+    var fightResp = battle._fightResponse && battle._fightResponse.defenderId === attacker.id ? battle._fightResponse : null;
     setPending(battle, {
       kind: 'hit',
       stageLabel: 'Jets de touche',
@@ -5755,8 +5810,12 @@ p { margin: 8px 0; }
       count: attacks,
       hitRolls: [],
       woundRolls: [],
-      saveRolls: []
+      saveRolls: [],
+      isFightResponse: !!fightResp,
+      isTyrAttack: false,
+      resumeTyrAfterFightResponse: !!(fightResp && fightResp.resumeTyr)
     });
+    if (fightResp) battle._fightResponse = null;
     logEvent(battle, uName(attacker) + ' attaque ' + uName(target) + ' avec ' + weapon.name + ' (' + attacks + ' attaques, touche ' + hitOn + '+' + (cover ? ', Benefit of Cover: -1 pour toucher' : '') + '). Entrez les jets de touche.');
     save(); render();
     return { ok: true, pending: true };
@@ -5860,8 +5919,9 @@ p { margin: 8px 0; }
       else attacker.turn.fought = true;
     }
     logEvent(battle, 'Résolution bloquée : ' + (reason || 'expression de dé invalide') + '. Aucun dégât appliqué.');
-    var resumeTyr = !!(p && p.isTyrAttack && battle.phase === 'tyranid' && battle._tyrQueue && battle._tyrQueue.length !== undefined);
+    var resumeTyr = !!(p && (p.isTyrAttack || p.resumeTyrAfterFightResponse) && battle.phase === 'tyranid' && Array.isArray(battle._tyrQueue));
     clearPending(battle);
+    if (battle._fightResponse) { save(); render(); return; }
     if (resumeTyr) {
       continueTyranidPhase();
       return;
@@ -5874,7 +5934,7 @@ p { margin: 8px 0; }
     var target = battle.units.find(function (u) { return u.id === p.targetId; });
     if (target && damageTotal > 0) {
       var dealt = applyDamageWithAttached(battle, target, damageTotal, attacker);
-      logEvent(battle, 'Dégâts: ' + dealt + ' dans l’unité (garde du corps d’abord, leader ensuite).');
+      logEvent(battle, "Dégâts: " + dealt + " dans l'unité (garde du corps d'abord, leader ensuite).");
     } else if (target) {
       logEvent(battle, 'Aucun dégât sur ' + uName(target) + '.');
     }
@@ -5883,16 +5943,17 @@ p { margin: 8px 0; }
       if (p.weaponType === 'Ranged') attacker.turn.shot = true;
       else attacker.turn.fought = true;
     }
-    var resumeTyr = !!(p.isTyrAttack && battle.phase === 'tyranid' && battle._tyrQueue && battle._tyrQueue.length !== undefined);
+    var resumeTyr = !!((p.isTyrAttack || p.resumeTyrAfterFightResponse) && battle.phase === 'tyranid' && Array.isArray(battle._tyrQueue));
     clearPending(battle);
+    maybeTriggerFightBack(battle, p);
+    if (battle.pending) { save(); render(); return; }
+    if (battle._fightResponse) { save(); render(); return; }
     if (resumeTyr) {
-      // continue suspended tyranid phase after SM save
       continueTyranidPhase();
       return;
     }
     save(); render();
   }
-
 
   function startAdvanceRoll(battle, unitId) {
     var unit = battle.units.find(function (u) { return u.id === unitId; });
@@ -6817,9 +6878,10 @@ p { margin: 8px 0; }
     logEvent(battle, uName(unit) + ' [' + prof.name + '] : ' + (advance ? 'Avance' : 'Mouvement') + ' de ' + movedTotal.toFixed(1) + '"' + (advance ? ' (D6=' + advanceRoll + ')' : '') + '.' + why, decision ? { kind: decision.kind, profile: decision.profile, difficulty: decision.difficulty, score: decision.score, candidates: decision.candidates, intent: decision.intent || null, destLabel: destLabel || null, group: decision.group || null } : null);
   }
 
-  function tyrAutoAttack(battle, attacker, target, weapon) {
+  function tyrAutoAttack(battle, attacker, target, weapon, opts) {
     // returns true if pending (needs SM save)
     if (!isAlive(attacker) || !isAlive(target)) return false;
+    var isFightResponse = !!(opts && opts.isFightResponse);
     if (weapon.type === 'Ranged') {
       var los = hasLoS(attacker, target);
       if (!los.visible) {
@@ -6847,11 +6909,17 @@ p { margin: 8px 0; }
     var hitRolls = E.rollDice(battle, attacks);
     var hits = E.countSuccesses(hitRolls, hitOn);
     logEvent(battle, uName(attacker) + ' attaque ' + uName(target) + ' avec ' + weapon.name + '. Touches: [' + hitRolls.join(',') + '] => ' + hits + '/' + attacks + ' (touché ' + hitOn + '+' + (cover ? ', Benefit of Cover' : '') + ').');
-    if (hits <= 0) return false;
+    if (hits <= 0) {
+      if (weapon.type === 'Melee') maybeTriggerFightBack(battle, { attackerId: attacker.id, targetId: target.id, weaponType: weapon.type, isFightResponse: isFightResponse, isTyrAttack: true });
+      return false;
+    }
     var woundRolls = E.rollDice(battle, hits);
     var wounds = E.countSuccesses(woundRolls, woundOn);
     logEvent(battle, 'Blessures: [' + woundRolls.join(',') + '] => ' + wounds + '/' + hits + ' (blessure ' + woundOn + '+).');
-    if (wounds <= 0) return false;
+    if (wounds <= 0) {
+      if (weapon.type === 'Melee') maybeTriggerFightBack(battle, { attackerId: attacker.id, targetId: target.id, weaponType: weapon.type, isFightResponse: isFightResponse, isTyrAttack: true });
+      return false;
+    }
 
     if (target.side === 'SM') {
       // SM saves are manual
@@ -6859,7 +6927,7 @@ p { margin: 8px 0; }
         kind: 'save', stageLabel: 'Jets de sauvegarde (SM)', attackerId: attacker.id, targetId: target.id,
         weaponName: weapon.name, weaponType: weapon.type, attacks: attacks, hitOn: hitOn, woundOn: woundOn,
         effSave: effSave, cover: cover, damage: 1, damageExpr: weapon.D, count: wounds, wounds: wounds,
-        hitRolls: hitRolls, woundRolls: woundRolls, saveRolls: [], isTyrAttack: true
+        hitRolls: hitRolls, woundRolls: woundRolls, saveRolls: [], isTyrAttack: true, isFightResponse: isFightResponse
       });
       logEvent(battle, 'Sauvegarde SM requise: ' + wounds + ' jet(s) à ' + effSave + '+. Entrez vos dés.');
       return true;
@@ -6871,8 +6939,9 @@ p { margin: 8px 0; }
       var dmgR = rollDamageExpr(weapon.D, failed, battle);
       if (!dmgR.ok) return false;
       var dealt = applyDamageWithAttached(battle, target, dmgR.value, attacker);
-      logEvent(battle, 'Dégâts: ' + dealt + ' (D=' + (weapon.D || '-') + ') dans ' + uName(target) + ' (garde du corps d’abord, leader ensuite).');
+      logEvent(battle, 'Dégâts: ' + dealt + ' (D=' + (weapon.D || '-') + ') dans ' + uName(target) + " (garde du corps d'abord, leader ensuite).");
     }
+    if (weapon.type === 'Melee') maybeTriggerFightBack(battle, { attackerId: attacker.id, targetId: target.id, weaponType: weapon.type, isFightResponse: isFightResponse, isTyrAttack: true });
     return false;
   }
 
@@ -6956,7 +7025,7 @@ p { margin: 8px 0; }
 
   function runTyranidPhase() {
     var b = state.battle;
-    if (!b || b.phase !== 'tyranid' || b.pending) return;
+    if (!b || b.phase !== 'tyranid' || b.pending || b._fightResponse) return;
     if (b.tyrPhaseResolvedRound === b.round) { logEvent(b, 'Phase Tyranide déjà simulée pour ce round.'); save(); render(); return; }
     b.tyrMoveTrails = [];
     b._tyrShootStarted = false;
@@ -7085,6 +7154,7 @@ p { margin: 8px 0; }
   function continueTyranidPhase() {
     var b = state.battle;
     if (!b) return;
+    if (b._fightResponse || b.pending) { save(); render(); return; }
     var q = b._tyrQueue || [];
     // Rapid Ingress : si aucune tâche de tir ne sera atteinte, proposer quand même
     // la fenêtre avant la résolution du reste de la phase (approx. fin mouvement adverse).
@@ -7289,6 +7359,68 @@ p { margin: 8px 0; }
     }
   }
 
+  function clearFightResponse(battle, markDefenderFought) {
+    var resp = battle && battle._fightResponse;
+    if (!resp) return null;
+    if (markDefenderFought) {
+      var def = (battle.units || []).find(function (u) { return u.id === resp.defenderId; });
+      if (def) { E.ensureTurnFlags(def); def.turn.fought = true; }
+    }
+    battle._fightResponse = null;
+    return resp;
+  }
+
+  function maybeTriggerFightBack(battle, p) {
+    if (!p || p.isFightResponse) return { paused: false };
+    if (p.weaponType !== 'Melee') return { paused: false };
+    var attacker = battle.units.find(function (u) { return u.id === p.attackerId; });
+    var target = battle.units.find(function (u) { return u.id === p.targetId; });
+    if (!attacker || !target || !isAlive(attacker) || !isAlive(target)) return { paused: false };
+    E.ensureTurnFlags(target);
+    E.ensureTurnFlags(attacker);
+    if (!E.canFight(target, battle)) return { paused: false };
+    if (unitEdgeInches(target, attacker) > E.RULES.engagementHorizontal) return { paused: false };
+    if (target.side === 'TYR') {
+      logEvent(battle, uName(target) + ' riposte en mêlée contre ' + uName(attacker) + ' (1 riposte).');
+      aiFightBack(battle, target, attacker);
+      return { paused: !!battle.pending, riposted: true };
+    }
+    if (target.side === 'SM') {
+      battle._fightResponse = {
+        defenderId: target.id,
+        attackerId: attacker.id,
+        resumeTyr: !!(p.isTyrAttack && battle.phase === 'tyranid' && Array.isArray(battle._tyrQueue))
+      };
+      logEvent(battle, uName(target) + ' peut riposter en mêlée contre ' + uName(attacker) + ' (1 riposte).');
+      return { paused: true, riposted: true };
+    }
+    return { paused: false };
+  }
+
+  function aiFightBack(battle, defender, preferredTarget) {
+    if (!isAlive(defender) || !E.canFight(defender, battle)) return false;
+    var targets = E.engagedWith(defender, battle).filter(isAlive).filter(function (u) { return !isAttachedLeader(u); });
+    if (!targets.length) return false;
+    var target = targets.find(function (u) { return preferredTarget && u.id === preferredTarget.id; }) || targets[0];
+    var ds = getDatasheet(defender.datasheetId);
+    var meleeList = ((ds && ds.weapons) || []).filter(function (w) { return w.type === 'Melee' && unitHasWeaponSelected(defender, w); });
+    var weapon = meleeList.length ? meleeList[0] : null;
+    if (!weapon) {
+      meleeList = ((ds && ds.weapons) || []).filter(function (w) { return w.type === 'Melee'; });
+      weapon = meleeList.length ? meleeList[0] : null;
+    }
+    if (!weapon) {
+      var prof = unitProfile(defender);
+      if (prof === 'SPORE') logEvent(battle, uName(defender) + ' : spore au contact — riposte impossible, résolution manuelle (voir fiche).');
+      else logEvent(battle, uName(defender) + ' : aucune arme de mêlée, riposte impossible.');
+      defender.turn.fought = true;
+      return false;
+    }
+    var suspended = tyrAutoAttack(battle, defender, target, weapon, { isFightResponse: true });
+    defender.turn.fought = true;
+    return !!(suspended || battle.pending || battle._fightResponse);
+  }
+
   function aiFightUnit(battle, unit) {
     if (!isAlive(unit)) return false;
     E.ensureTurnFlags(unit);
@@ -7313,7 +7445,7 @@ p { margin: 8px 0; }
     }
     var suspended = tyrAutoAttack(battle, unit, target, weapon);
     unit.turn.fought = true;
-    return suspended;
+    return !!(suspended || battle.pending || battle._fightResponse);
   }
 
   /**
@@ -9696,7 +9828,8 @@ p { margin: 8px 0; }
       row.appendChild(btn('Valider le déploiement', { className: 'primary', onClick: startBattleFromDeploy }));
     } else if (b.phase === 'tyranid') {
       var already = b.tyrPhaseResolvedRound === b.round;
-      row.appendChild(btn(already ? 'Phase Tyranide simulée' : 'Simuler la phase Tyranide', { className: 'primary', disabled: already || !!b.pending, onClick: runTyranidPhase }));
+      if (b._fightResponse) row.appendChild(el('span', { className: 'small muted', text: 'Riposte SM en attente : résolvez le combat ci-dessous.' }));
+      row.appendChild(btn(already ? 'Phase Tyranide simulée' : 'Simuler la phase Tyranide', { className: 'primary', disabled: already || !!b.pending || !!b._fightResponse, onClick: runTyranidPhase }));
       row.appendChild(btn('Passer à la phase Joueur', { className: '', disabled: !already || !!b.pending, onClick: endTyranidTurn }));
     } else if (b.phase === 'player') {
       row.appendChild(btn(nextStepLabel(b.playerStep), { className: 'primary', disabled: !!b.pending, onClick: nextPlayerStep }));
@@ -9707,7 +9840,9 @@ p { margin: 8px 0; }
     row.appendChild(btn('Nouvelle bataille', { className: 'ghost danger', onClick: function () { if (window.confirm('Abandonner la bataille en cours ?')) resetBattle(); } }));
     card.appendChild(row);
 
-    if (b.phase === 'player' && !b.pending) {
+    if (b._fightResponse && !b.pending) {
+      card.appendChild(renderFightPanel(b));
+    } else if (b.phase === 'player' && !b.pending) {
       if (b.playerStep === 'move') card.appendChild(renderMovePanel(b));
       if (b.playerStep === 'shoot') card.appendChild(renderShootPanel(b));
       if (b.playerStep === 'charge') card.appendChild(renderChargePanel(b));
@@ -9798,28 +9933,61 @@ p { margin: 8px 0; }
 
   function renderFightPanel(b) {
     var box = el('div', { className: 'subcard' });
-    box.appendChild(el('h3', { text: 'Combat (jets manuels: touche puis blessure)' }));
+    var resp = b._fightResponse || null;
+    box.appendChild(el('h3', { text: resp ? 'Riposte en mêlée (1 attaque)' : 'Combat (jets manuels: touche puis blessure)' }));
+    if (resp) {
+      var def = b.units.find(function (u) { return u.id === resp.defenderId; });
+      var ag = b.units.find(function (u) { return u.id === resp.attackerId; });
+      box.appendChild(el('p', { className: 'small', text: (def ? uName(def) : 'Unité') + ' peut riposter contre ' + (ag ? uName(ag) : "l'attaquant") + '. Une seule riposte, puis la phase continue.' }));
+    }
     var smUnits = b.units.filter(function (u) { return u.side === 'SM' && isAlive(u) && !u.offTable && !isAttachedLeader(u) && E.canFight(u,b); });
-    if (!smUnits.length) { box.appendChild(el('p', { className: 'small muted', text: 'Aucune unité SM engagée à activer.' })); return box; }
+    if (resp) smUnits = smUnits.filter(function (u) { return u.id === resp.defenderId; });
+    if (!smUnits.length) {
+      box.appendChild(el('p', { className: 'small muted', text: resp ? 'Aucune riposte SM possible (unité détruite, non engagée ou déjà activée).' : 'Aucune unité SM engagée à activer.' }));
+      if (resp) {
+        box.appendChild(btn('Continuer', { className: 'primary small-btn', onClick: function () { clearFightResponse(b, true); save(); if (resp.resumeTyr) continueTyranidPhase(); else render(); } }));
+      }
+      return box;
+    }
     var atkSel = el('select', { className: 'input' }); smUnits.forEach(function (u) { atkSel.appendChild(el('option',{value:u.id,text:uName(u)})); });
     var wepSel = el('select', { className: 'input' });
     var tgtSel = el('select', { className: 'input' });
-    function refreshT() { clear(tgtSel); var a=b.units.find(function(x){return x.id===atkSel.value;}); var targets=a?E.engagedWith(a,b).filter(isAlive).filter(function(u){return !isAttachedLeader(u);}):[]; targets.forEach(function(u){ tgtSel.appendChild(el('option',{value:u.id,text:uName(u)})); }); if(!tgtSel.firstChild) tgtSel.appendChild(el('option',{value:'',text:'Aucune cible engagée'})); }
+    function refreshT() { clear(tgtSel); var a=b.units.find(function(x){return x.id===atkSel.value;}); var targets=a?E.engagedWith(a,b).filter(isAlive).filter(function(u){return !isAttachedLeader(u);}):[]; if (resp && resp.attackerId) { targets.sort(function(x,y){ return (x.id===resp.attackerId?-1:0) - (y.id===resp.attackerId?-1:0); }); }
+      targets.forEach(function(u){ tgtSel.appendChild(el('option',{value:u.id,text:uName(u)})); }); if(!tgtSel.firstChild) tgtSel.appendChild(el('option',{value:'',text:'Aucune cible engagée'})); }
     function refreshWeapons() { clear(wepSel); var a=b.units.find(function(x){return x.id===atkSel.value;}); var choices=weaponChoices(a,b,'Melee'); choices.forEach(function(choice){ wepSel.appendChild(el('option',{value:choice.value,text:choice.label})); }); if(!wepSel.firstChild) wepSel.appendChild(el('option',{value:'-1',text:'Aucune arme de mêlée'})); }
     atkSel.addEventListener('change', function () { refreshT(); refreshWeapons(); }); refreshT(); refreshWeapons();
+    if (resp && resp.attackerId) { for (var i=0;i<tgtSel.options.length;i++){ if (tgtSel.options[i].value === resp.attackerId) { tgtSel.value = resp.attackerId; break; } } }
     box.appendChild(field('Attaquant', atkSel));
     box.appendChild(field('Arme', wepSel));
     box.appendChild(field('Cible', tgtSel));
-    box.appendChild(btn('Déclarer l\'attaque', { className: 'primary', onClick: function () {
+    var btnRow = el('div', { className: 'row wrap' });
+    btnRow.appendChild(btn(resp ? "Déclarer la riposte" : "Déclarer l'attaque", { className: 'primary', onClick: function () {
       var a=b.units.find(function(x){return x.id===atkSel.value;}); if(!a){return;}
       if(wepSel.value === '-1'){ logEvent(b,'Aucune arme de mêlée.'); save(); render(); return; }
       var res = startPlayerAttack(b, atkSel.value, tgtSel.value, wepSel.value);
-      if (!res.ok) { logEvent(b, res.error); save(); render(); }
+      if (!res.ok) { logEvent(b, res.error); save(); render(); return; }
+      if (resp && b.pending) {
+        b.pending.isFightResponse = true;
+        b.pending.resumeTyrAfterFightResponse = !!resp.resumeTyr;
+        clearFightResponse(b, false);
+        save(); render();
+      }
     }}));
-    box.appendChild(el('p', { className: 'small muted', text: 'La riposte tyranide est résolue automatiquement (jets adversaire). Si une sauvegarde SM est requise, elle sera demandée.' }));
+    if (resp) {
+      btnRow.appendChild(btn('Ne pas riposter', { className: 'ghost', onClick: function () {
+        var defender = b.units.find(function (u) { return u.id === resp.defenderId; });
+        if (defender) { E.ensureTurnFlags(defender); defender.turn.fought = true; }
+        logEvent(b, (defender ? uName(defender) : 'Unité') + ' ne riposte pas.');
+        var resumeTyr = !!resp.resumeTyr;
+        clearFightResponse(b, true);
+        save();
+        if (resumeTyr) continueTyranidPhase(); else render();
+      }}));
+    }
+    box.appendChild(btnRow);
+    box.appendChild(el('p', { className: 'small muted', text: resp ? "Après cette riposte, il n'y aura pas d'autre riposte en chaîne (1 attaque = 1 riposte)." : "Si une cible tyranide survit à votre attaque de mêlée, elle riposte automatiquement une seule fois." }));
     return box;
   }
-
   function field(label, control) { var wrap = el('div', { className: 'field' }); wrap.appendChild(el('label', { className: 'field-label', text: label })); wrap.appendChild(control); return wrap; }
 
 

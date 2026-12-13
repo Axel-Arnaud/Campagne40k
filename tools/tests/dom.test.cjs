@@ -1446,6 +1446,35 @@ async function main() {
     dom.window.close();
   });
 
+
+  await test('teleport homer token (percent coords) does not crash reserve arrival suggestion', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', { runScripts: 'dangerously', url: 'http://localhost/' });
+    dom.window.__BOOT__ = { rules: { datasheets: [
+      { id:'dwk', name:'Deathwing Knights', faction:'SM', keywords:['Infantry'], models:[{M:'5"',T:'5',W:'3',Ld:'6+',Sv:'2+'}], weapons:[], points:250, pointsOptions:[{models:5,points:250}],
+        abilities:[{name:'Deep Strike', text:'Deep Strike'},{name:'Teleport Homer', text:"At the start of the battle, you can set up one Teleport Homer token for this unit on the battlefield. If you do, until the end of the battle, you can target this unit with the Rapid Ingress Stratagem for 0CP, but when resolving that Stratagem, you must set this unit up within 3 of that token and not within 9 of any enemy models. That token is then removed."}] },
+      { id:'enemy', name:'Enemy', faction:'TYR', keywords:['Infantry'], models:[{M:'6"',T:'4',W:'2',Ld:'6+',Sv:'5+'}], weapons:[], points:100, pointsOptions:[{models:10,points:100}], abilities:[] }
+    ], detachments: [], missions: [{ id:'m1', name:'M1', rounds:5, points:500, table:{default:'44x30'}, deployment:{sm:{yMin:70,yMax:100},tyr:{yMin:0,yMax:30}}, objectives:[{id:'o1',name:'Obj',x:50,y:50}], primary:[] }], meta: {} }, overrides: { leaders: [] } };
+    const src = (name) => fs.readFileSync(path.join(ROOT, 'src', name), 'utf8');
+    const appSrc = src('app.js').replace(/\}\)\(\);\s*$/, "window.__state=state; window.__startReserveArrival=startReserveArrival; window.__reserveArrivalMode=reserveArrivalMode; window.__validateReserveArrival=validateReserveArrival;\n})();");
+    dom.window.eval(src('engine.js') + '\n' + src('terrain.js') + '\n' + src('ai.js') + '\n' + src('campaign.js') + '\n' + appSrc);
+    const st = dom.window.__state;
+    const battle = { missionId:'m1', round:2, phase:'player', playerStep:'move', log:[], terrain:[], objectives:[{id:'o1',name:'Obj',x:50,y:50}], reserveTokens:[{id:'tk1', unitId:'u1', x:20, y:80, round:0, used:false}], units:[
+      { id:'u1', side:'SM', name:'Deathwing Knights', datasheetId:'dwk', status:'active', woundsRemaining:15, modelsStart:5, modelCount:5, woundsPerModel:3, offTable:true, pos:{x:0,y:0}, turn:{}, pointsCost:250, reserve:{kind:'initial', deepStrike:true, teleport:true, minRound:2, countsAgainstLimit:true} },
+      { id:'e1', side:'TYR', name:'Enemy', datasheetId:'enemy', status:'active', woundsRemaining:10, modelsStart:10, modelCount:10, woundsPerModel:1, offTable:false, pos:{x:70,y:20}, turn:{}, pointsCost:100 }
+    ] };
+    st.battle = battle;
+    // Should not throw (this used to crash on token.pos undefined)
+    dom.window.__startReserveArrival(battle, 'u1', {});
+    const arr = st.ui.reserveArrival;
+    assert(arr && arr.unitId === 'u1', 'reserve arrival state created');
+    assert(arr.mode === 'teleport', 'teleport homer mode selected when token exists');
+    assert(arr.pos && isFinite(arr.pos.x) && isFinite(arr.pos.y), 'suggested position found');
+    const v = dom.window.__validateReserveArrival(battle, battle.units[0], arr.pos, 'teleport');
+    assert(v.ok, 'suggested teleport position is legal: ' + (v.reasons||[]).join('|'));
+    assert(v.facts.teleportDistance <= 3.0001, 'within 3 inches of token: ' + v.facts.teleportDistance);
+    assert(v.facts.distanceToNearestEnemy > 8.0001, '>8 inches from enemy');
+    dom.window.close();
+  });
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed > 0 ? 1 : 0);
 }
