@@ -853,6 +853,59 @@
     return Math.round((melee * 1.4 + ranged) * Math.sqrt(Math.max(1, unit.models || 1)) * 10) / 10;
   }
 
+  /**
+   * Plan de réserves de la Ruche (déterministe et lisible dans le journal).
+   * Entrée : [{ id, name, points, deepStrike, reposition, synapse,
+   *            countsAgainstLimit, aerialOnly }]
+   * Sortie : { ids, points, limit, total, reasons }
+   * Choix : Deep Strike d'abord, puis unités repositionnables, puis coût
+   * croissant. Au moins 2 unités restent sur la table et le dernier relais
+   * synaptique n'est jamais mis en réserve. Plafond dur : 50 % des points.
+   */
+  function reservePlan(units, opts) {
+    var list = Array.isArray(units) ? units.filter(Boolean) : [];
+    var o = opts || {};
+    var total = list.reduce(function (s, u) { return s + (Number(u.points) || 0); }, 0);
+    var limit = Math.floor(total * 0.5);
+    var ratio = Number(o.targetRatio) || 0.35;
+    var target = Math.min(limit, Math.floor(total * ratio));
+    var reasons = [];
+    var chosen = [];
+    var chosenPts = 0;
+    var synapseTotal = list.filter(function (u) { return u.synapse; }).length;
+    var candidates = list.filter(function (u) {
+      return u.countsAgainstLimit !== false && !u.aerialOnly;
+    }).sort(function (a, b) {
+      if (!!a.deepStrike !== !!b.deepStrike) return a.deepStrike ? -1 : 1;
+      if (!!a.reposition !== !!b.reposition) return a.reposition ? -1 : 1;
+      var pa = Number(a.points) || 0, pb = Number(b.points) || 0;
+      if (pa !== pb) return pa - pb;
+      return String(a.id) < String(b.id) ? -1 : 1;
+    });
+    candidates.forEach(function (u) {
+      if (list.length - chosen.length <= 2) return; // garder 2 unités sur la table
+      var chosenSyn = chosen.filter(function (c) { return c.synapse; }).length;
+      if (u.synapse && synapseTotal - chosenSyn <= 1) return; // garder un relais
+      var cost = Number(u.points) || 0;
+      if (chosen.length > 0 && chosenPts + cost > target) return;
+      if (chosenPts + cost > limit) return;
+      chosen.push(u);
+      chosenPts += cost;
+      reasons.push(u.name + ' en réserve (' + cost + ' pts' + (u.deepStrike ? ', Deep Strike' : '') + ')');
+    });
+    // Solution de repli : uniquement si cela laisse au moins 2 unités sur la table
+    // et de préférence une unité avec Deep Strike / repositionnement.
+    if (!chosen.length && candidates.length && list.length > 2) {
+      var fallback = candidates.find(function (u) { return u.deepStrike || u.reposition; }) || null;
+      if (fallback) {
+        chosen.push(fallback);
+        chosenPts = Number(fallback.points) || 0;
+        reasons.push(fallback.name + ' en réserve (' + chosenPts + ' pts, Deep Strike/repositionnement)');
+      }
+    }
+    return { ids: chosen.map(function (u) { return u.id; }), points: chosenPts, limit: limit, total: total, reasons: reasons };
+  }
+
   return {
     PROFILES: PROFILES,
     profileFor: profileFor,
@@ -860,6 +913,7 @@
     decide: decide,
     planHive: planHive,
     pathToward: pathToward,
-    threatOf: threatOf
+    threatOf: threatOf,
+    reservePlan: reservePlan
   };
 });

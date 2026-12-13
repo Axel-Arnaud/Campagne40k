@@ -51,6 +51,20 @@ conserve la progression de campagne.
   (visible sur la carte campagne et dans le setup, prioritÃ©s de tir ajustÃ©es, jamais les dÃ©s).
   **4 difficultÃ©s** (Facile / Standard / Difficile / Ruche implacable) rÃ¨glent la profondeur du plan,
   jamais les dÃ©s. Les Tyranides sont contrÃ´lÃ©es par l'app : **pas de dÃ©tachement Tyranide Ã  choisir**.
+- **Réserves 11e (générique, piloté par les fiches)** : le joueur peut placer des unités SM en
+  réserve initiale au builder (plafond 50 % des points d'armée, jauge permanente). Les unités en
+  réserve sont hors table (invisibles sur la carte) jusqu'à leur arrivée : **Ingress** à 6" max d'un
+  bord de table et strictement à plus de 8" d'un ennemi (zone adverse interdite avant le round 3),
+  **Deep Strike** n'importe où mais strictement à plus de 8" d'un ennemi. Arrivée dès le round 2,
+  obligatoire avant la fin du round 3 pour les réserves initiales (sinon détruites). Le
+  **Teleport Homer** (Deathwing Knights, lu depuis la fiche) permet une arrivée à 3" d'un token posé
+  au déploiement ; le token est retiré si un ennemi finit à 1" ou lors de l'arrivée. Les unités avec
+  aptitude de repositionnement explicite (ex. Le Lion *Mist-wreathed Shadow Realms*, Red Terror
+  *Subterranean Hunter*, lues depuis la fiche) peuvent retourner en réserves puis revenir. Fenêtre
+  **Rapid Ingress** côté joueur avant les tirs tyranides (sans gestion de PC). L'IA tyranide décide
+  elle-même les réserves initiales et les arrivées (positions validées, raisons journalisées).
+- **Mouvement** : aperçu et validation mesurent le même trajet ; un trajet légèrement au-delà du
+  budget restant est tronqué au maximum autorisé au lieu d'être annulé.
 - **Non-superposition Tyranides** : sÃ©paration des bases (`modelPositions` + `modelsOverlap`),
   placement initial, rÃ©serves, mouvements, charges et fallback `repairTyranidSeparation` ;
   `Fly` ne dispense pas de finir sur une case/modÃ¨le libre ; `blockedPoints` enrichit A* ;

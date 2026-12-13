@@ -181,17 +181,18 @@
   }
 
   function isEngaged(unit, battle) {
-    if (!isAlive(unit)) return false;
+    if (!isAlive(unit) || unit.offTable) return false;
     var t = battle ? battle.table : null;
     return battle.units.some(function (other) {
-      return other.side !== unit.side && isAlive(other) && unitDistance(unit, other, t) <= RULES.engagementHorizontal;
+      return !other.offTable && other.side !== unit.side && isAlive(other) && unitDistance(unit, other, t) <= RULES.engagementHorizontal;
     });
   }
 
   function engagedWith(unit, battle) {
+    if (!isAlive(unit) || unit.offTable) return [];
     var t = battle ? battle.table : null;
     return battle.units.filter(function (other) {
-      return other.side !== unit.side && isAlive(other) && unitDistance(unit, other, t) <= RULES.engagementHorizontal;
+      return !other.offTable && other.side !== unit.side && isAlive(other) && unitDistance(unit, other, t) <= RULES.engagementHorizontal;
     });
   }
 
@@ -335,7 +336,7 @@
       var smOC = 0;
       var tyrOC = 0;
       (battle.units || []).forEach(function (u) {
-        if (!isAlive(u)) return;
+        if (!isAlive(u) || u.offTable) return;
         if (u.battleshocked) return;
         var d = distToPointInches(u, obj, t);
         if (d <= 3) {
@@ -371,13 +372,14 @@
   }
 
   function beginTurnFlags(unit) {
-    unit.turn = { moved: false, advanced: false, fellBack: false, shot: false, charged: false, fought: false, action: '', movedInches: 0, advanceRoll: 0, moveHistory: [] };
+    unit.turn = { moved: false, advanced: false, fellBack: false, shot: false, charged: false, fought: false, chargeBlocked: false, action: '', movedInches: 0, advanceRoll: 0, moveHistory: [] };
   }
 
   function ensureTurnFlags(unit) {
     if (!unit.turn) beginTurnFlags(unit);
     if (unit.turn.movedInches === undefined) unit.turn.movedInches = 0;
     if (unit.turn.advanceRoll === undefined) unit.turn.advanceRoll = 0;
+    if (unit.turn.chargeBlocked === undefined) unit.turn.chargeBlocked = false;
     if (!Array.isArray(unit.turn.moveHistory)) unit.turn.moveHistory = [];
   }
 
@@ -389,32 +391,223 @@
 
   function canMove(unit, battle) {
     ensureTurnFlags(unit);
-    return isAlive(unit) && !unit.turn.fellBack && !unit.turn.advanced && !unit.turn.charged;
+    return isAlive(unit) && !unit.offTable && !unit.turn.fellBack && !unit.turn.advanced && !unit.turn.charged;
   }
 
   function canAdvance(unit, battle) {
     ensureTurnFlags(unit);
-    return isAlive(unit) && !unit.turn.fellBack && !unit.turn.charged && !isEngaged(unit, battle);
+    return isAlive(unit) && !unit.offTable && !unit.turn.fellBack && !unit.turn.charged && !isEngaged(unit, battle);
   }
 
   function canFallBack(unit, battle) {
     ensureTurnFlags(unit);
-    return isAlive(unit) && !unit.turn.advanced && !unit.turn.charged && isEngaged(unit, battle);
+    return isAlive(unit) && !unit.offTable && !unit.turn.advanced && !unit.turn.charged && isEngaged(unit, battle);
   }
 
   function canShoot(unit, battle) {
     ensureTurnFlags(unit);
-    return isAlive(unit) && !unit.turn.shot && !unit.turn.fellBack && !isEngaged(unit, battle);
+    return isAlive(unit) && !unit.offTable && !unit.turn.shot && !unit.turn.fellBack && !isEngaged(unit, battle);
   }
 
   function canCharge(unit, battle) {
     ensureTurnFlags(unit);
-    return isAlive(unit) && !unit.turn.charged && !unit.turn.advanced && !unit.turn.fellBack && !isEngaged(unit, battle);
+    return isAlive(unit) && !unit.offTable && !unit.turn.charged && !unit.turn.chargeBlocked && !unit.turn.advanced && !unit.turn.fellBack && !isEngaged(unit, battle);
   }
 
   function canFight(unit, battle) {
     ensureTurnFlags(unit);
-    return isAlive(unit) && !unit.turn.fought && isEngaged(unit, battle);
+    return isAlive(unit) && !unit.offTable && !unit.turn.fought && isEngaged(unit, battle);
+  }
+
+  /* ---------- Réserves 11e (règles pures, pilotées par les fiches) ----------
+   * Core Rules 11e : une unité en Réserves arrive à l'étape Renforts de la phase
+   * de Mouvement, à partir du round 2, entièrement à 6" ou moins d'un bord de
+   * table et à plus de 8" horizontalement de toute unité ennemie (jamais dans
+   * la zone de déploiement adverse avant le round 3).
+   * Deep Strike (aptitude de fiche) : n'importe où à plus de 8" des ennemis,
+   * zone adverse comprise. Certaines fiches modifient ces valeurs (Trygon 6",
+   * Aerial Seeding rounds 1-3 hors limite, Teleport Homer 3" du token).
+   * Aucun nom d'unité n'est codé en dur : tout vient du texte des aptitudes.
+   */
+  var RESERVE = {
+    ratio: 0.5,                 // 50 % des points d'armée au maximum
+    minEnemyDistance: 8,        // strictement plus de 8"
+    ingressEdge: 6,             // à 6" ou moins d'un bord
+    teleportRange: 3,           // Teleport Homer : à 3" ou moins du token
+    teleportDeny: 1,            // token retiré si un ennemi finit à 1" ou moins
+    minRound: 2,                // arrivée des réserves à partir du round 2
+    maxRound: 3,                // arrivée obligatoire au round 3
+    enemyZoneFreeFromRound: 3,  // zone adverse autorisée à partir du round 3 (Ingress)
+    repositionedLabel: 'Repositionnée',
+    initialLabel: 'Réserve initiale'
+  };
+
+  function dsAbilityList(ds) {
+    if (!ds || !Array.isArray(ds.abilities)) return [];
+    return ds.abilities.map(function (a) {
+      if (!a) return { name: '', text: '', blob: '' };
+      if (typeof a === 'string') return { name: '', text: a, blob: a.toLowerCase() };
+      return { name: String(a.name || ''), text: String(a.text || ''), blob: (String(a.name || '') + ' ' + String(a.text || '')).toLowerCase() };
+    });
+  }
+
+  /**
+   * Traits de réserve déduits du texte des aptitudes (aucun id en dur).
+   * @param {object} ds fiche datasheet
+   */
+  function reserveTraits(ds) {
+    var list = dsAbilityList(ds);
+    var traits = {
+      deepStrike: false,
+      deepStrikeMin: RESERVE.minEnemyDistance,
+      strategicReserve: false,
+      teleportHomer: false,
+      aerialSeeding: false,
+      transport: false,
+      fortification: false,
+      countsAgainstLimit: true,
+      arrivalMinRound: RESERVE.minRound,
+      arrivalMaxRound: RESERVE.maxRound,
+      chargeOnArrival: true,
+      // Retour en réserves depuis la table : uniquement si la fiche l'autorise
+      // explicitement (Le Lion « Mist-wreathed Shadow Realms », The Red Terror
+      // « Subterranean Hunter »). Les conditions de retour sont lues ici.
+      reposition: false,
+      repositionIncludesFirstTurn: false,
+      repositionPhase: ''
+    };
+    var keywords = (ds && Array.isArray(ds.keywords) ? ds.keywords : []).map(function (k) { return String(k).toLowerCase(); });
+    traits.transport = keywords.indexOf('transport') !== -1 || keywords.indexOf('dedicated transport') !== -1;
+    traits.fortification = keywords.indexOf('fortification') !== -1;
+    list.forEach(function (a) {
+      var b = a.blob;
+      if (/ingress move/.test(b) && /more than 8["”″]?\s*horizontally/.test(b)) {
+        traits.deepStrike = true;
+      }
+      if (/deep strike/.test(b) && /more than 6["”″]?\s*horizontally/.test(b)) {
+        traits.deepStrike = true;
+        traits.deepStrikeMin = 6;
+        if (/not eligible to declare a charge/.test(b)) traits.chargeOnArrival = false;
+      }
+      if (/strategic reserves/.test(b) && !/ingress move/.test(b)) {
+        traits.strategicReserve = true;
+      }
+      if (/teleport homer token/.test(b)) traits.teleportHomer = true;
+      if (/must start the battle in reserves/.test(b) && (/not counted towards any limits/.test(b) || /counted towards any limits/.test(b))) {
+        traits.aerialSeeding = true;
+        traits.countsAgainstLimit = false;
+        traits.arrivalMinRound = 1;
+        traits.arrivalMaxRound = RESERVE.maxRound;
+      }
+      var sendsToReserves = /(place this unit|place it|remove it from the battlefield|remove this unit from the battlefield)[^.]*strategic reserves/.test(b) ||
+        /strategic reserves/.test(b) && /(place this unit|place it|remove it from the battlefield)/.test(b);
+      if (sendsToReserves && !traits.reposition) {
+        traits.reposition = true;
+        traits.repositionIncludesFirstTurn = /including in your first turn/.test(b);
+        if (/end of the fight phase/.test(b)) traits.repositionPhase = 'fight';
+        else if (/command phase/.test(b)) traits.repositionPhase = 'command';
+      }
+    });
+    if (traits.fortification) traits.countsAgainstLimit = false;
+    return traits;
+  }
+
+  /** Plafond de points des réserves initiales (50 % du total d'armée). */
+  function reserveBudgetFor(pointsTotal) {
+    var total = Number(pointsTotal) || 0;
+    if (total <= 0) return 0;
+    return Math.floor(total * RESERVE.ratio);
+  }
+
+  /** Refus de liste : réserves trop chères ou fortifications placées en réserve. */
+  function reserveLimitViolations(opts) {
+    var o = opts || {};
+    var total = Number(o.totalPoints) || 0;
+    var reserved = Number(o.reservedPoints) || 0;
+    var out = [];
+    var limit = reserveBudgetFor(total);
+    if (reserved > limit + 0.0001) {
+      out.push('Réserves initiales : ' + Math.round(reserved) + ' pts pour une limite de ' + limit + ' pts (50 % de ' + Math.round(total) + ' pts).');
+    }
+    (Array.isArray(o.fortifications) ? o.fortifications : []).forEach(function (name) {
+      out.push('Fortification interdite en réserve : ' + name + '.');
+    });
+    return out;
+  }
+
+  /** Faits mesurés par l'app pour valider une arrivée (aucune dépendance UI). */
+  function arrivalViolations(f) {
+    var facts = f || {};
+    var round = Number(facts.round) || 1;
+    var mode = facts.mode === 'deepstrike' ? 'deepstrike' : (facts.mode === 'teleport' ? 'teleport' : 'ingress');
+    var out = [];
+    if (facts.minRound !== undefined && facts.minRound !== null && round < Number(facts.minRound)) {
+      out.push('Trop tôt : les réserves arrivent à partir du round ' + Number(facts.minRound) + ' (round ' + round + ').');
+    }
+    if (facts.maxRound !== undefined && facts.maxRound !== null && round > Number(facts.maxRound)) {
+      out.push('Trop tard : cette unité devait arriver au round ' + Number(facts.maxRound) + ' au plus tard.');
+    }
+    var minD = facts.minEnemyDistance === undefined || facts.minEnemyDistance === null ? RESERVE.minEnemyDistance : Number(facts.minEnemyDistance);
+    var dEnemy = facts.distanceToNearestEnemy;
+    if (dEnemy !== undefined && dEnemy !== null && isFinite(Number(dEnemy))) {
+      if (!(Number(dEnemy) > minD)) {
+        out.push('Trop près d\'un ennemi : ' + Number(dEnemy).toFixed(1) + '" (il faut strictement plus de ' + minD + '").');
+      }
+    }
+    if (mode !== 'deepstrike' && (facts.edgeDistance !== undefined && facts.edgeDistance !== null)) {
+      var maxEdge = facts.maxEdgeDistance === undefined || facts.maxEdgeDistance === null ? RESERVE.ingressEdge : Number(facts.maxEdgeDistance);
+      if (isFinite(Number(facts.edgeDistance)) && !(Number(facts.edgeDistance) <= maxEdge + 1e-9)) {
+        out.push('Ingress : l\'unité doit être à ' + maxEdge + '" ou moins d\'un bord de table (' + Number(facts.edgeDistance).toFixed(1) + '").');
+      }
+    }
+    if (facts.enemyZoneForbidden && facts.inEnemyZone) {
+      out.push('Zone de déploiement adverse interdite avant le round ' + RESERVE.enemyZoneFreeFromRound + '.');
+    }
+    if (mode === 'teleport') {
+      var range = facts.teleportRange === undefined || facts.teleportRange === null ? RESERVE.teleportRange : Number(facts.teleportRange);
+      var td = facts.teleportDistance;
+      if (td === undefined || td === null || !isFinite(Number(td))) {
+        out.push('Teleport Homer : aucune position à ' + range + '" ou moins d\'un token.');
+      } else if (!(Number(td) <= range + 1e-9)) {
+        out.push('Teleport Homer : ' + Number(td).toFixed(1) + '" du token (maximum ' + range + '").');
+      }
+    }
+    if (facts.blockedTerrain) out.push('Position dans un obstacle infranchissable.');
+    if (facts.overlaps) out.push('Chevauchement avec une unité déjà sur la table.');
+    if (facts.offBoard) out.push('Position hors de la table.');
+    return out;
+  }
+
+  /** Tronque un trajet (points en pouces ou en %) à une longueur maximale. */
+  function truncatePath(points, maxLength) {
+    var pts = Array.isArray(points) ? points : [];
+    if (!pts.length) return { points: [], length: 0, end: null, truncated: false };
+    var budget = Math.max(0, Number(maxLength) || 0);
+    var outPts = [{ x: pts[0].x, y: pts[0].y }];
+    var total = 0;
+    var end = { x: pts[0].x, y: pts[0].y };
+    var truncated = false;
+    for (var i = 1; i < pts.length; i += 1) {
+      var a = pts[i - 1];
+      var b = pts[i];
+      var dx = b.x - a.x, dy = b.y - a.y;
+      var d = Math.sqrt(dx * dx + dy * dy);
+      if (d <= 1e-9) continue;
+      if (total + d <= budget + 1e-9) {
+        total += d;
+        end = { x: b.x, y: b.y };
+        outPts.push(end);
+      } else {
+        var remain = Math.max(0, budget - total);
+        var t = remain / d;
+        end = { x: a.x + dx * t, y: a.y + dy * t };
+        total = budget;
+        outPts.push(end);
+        truncated = true;
+        break;
+      }
+    }
+    return { points: outPts, length: total, end: end, truncated: truncated };
   }
 
   return {
@@ -463,6 +656,12 @@
     canFallBack: canFallBack,
     canShoot: canShoot,
     canCharge: canCharge,
-    canFight: canFight
+    canFight: canFight,
+    RESERVE: RESERVE,
+    reserveTraits: reserveTraits,
+    reserveBudgetFor: reserveBudgetFor,
+    reserveLimitViolations: reserveLimitViolations,
+    arrivalViolations: arrivalViolations,
+    truncatePath: truncatePath
   };
 });

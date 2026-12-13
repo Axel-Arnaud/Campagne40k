@@ -284,13 +284,15 @@ async function main() {
     assert(after._tyrIntents && Object.keys(after._tyrIntents).length >= 1, 'tactical intentions persisted in saved battle');
     assert(!/NaN/.test(logTextAll), 'no NaN in journal');
     (after.units || []).filter((u) => u.side === 'TYR' && posBefore[u.id]).forEach((u) => {
+      if (u.offTable) return; // en réserve : hors table, aucun déplacement attendu (règle 11e)
       const b0 = posBefore[u.id];
       const moved = Math.hypot((u.pos.x - b0.x) / 100 * tw, (u.pos.y - b0.y) / 100 * th);
       const holdsObjective = (after.objectives || []).some((o) => Math.hypot(u.pos.x / 100 * tw - o.x / 100 * tw, u.pos.y / 100 * th - o.y / 100 * th) <= 3);
       const firedForReal = logTextAll.includes(b0.name + ' attaque');
-      const acceptable = moved >= 0.5 || firedForReal || holdsObjective;
-      assert(acceptable, b0.name + ' moved more than token distance or has an acceptable hold reason (moved=' + moved.toFixed(1) + ', fired=' + firedForReal + ', holdsObjective=' + holdsObjective + ')');
-      if (b0.name === 'Gargoyles') assert(moved > 2, 'gargoyles escape dense deployment and really advance, moved=' + moved.toFixed(1));
+      const blockedByReality = logTextAll.includes(b0.name + ' : aucun déplacement légal');
+      const acceptable = moved >= 0.5 || firedForReal || holdsObjective || blockedByReality;
+      assert(acceptable, b0.name + ' moved more than token distance or has an acceptable hold reason (moved=' + moved.toFixed(1) + ', fired=' + firedForReal + ', holdsObjective=' + holdsObjective + ', blocked=' + blockedByReality + ')');
+      if (b0.name === 'Gargoyles' && !u.offTable) assert(moved > 2, 'gargoyles escape dense deployment and really advance, moved=' + moved.toFixed(1));
     });
     dom.window.close();
   });
@@ -691,7 +693,9 @@ async function main() {
     assert(Math.abs(unit.turn.movedInches - 4) < 0.05, 'segments share total movement budget');
     const tooFarTarget = { x: unit.pos.x + ((12 / table.w * 100)), y: unit.pos.y };
     result = finalizeMove(battle, unit, { x: unit.pos.x, y: unit.pos.y }, tooFarTarget, 'move');
-    assert(!result.ok, 'cannot exceed remaining maximum across segments');
+    assert(result.ok, 'a move past the remaining budget is truncated, never cancelled: ' + (result.error || ''));
+    assert(unit.turn.movedInches <= 12 + 0.05, 'truncation never exceeds the total maximum');
+    assert(Math.abs(unit.turn.movedInches - 12) < 0.1, 'truncated exactly at the remaining budget');
 
     // Fly ignore le décor infranchissable en chemin, mais ne peut pas terminer dans un obstacle.
     unit = freshUnit('flyer');
@@ -1348,6 +1352,98 @@ async function main() {
     const x1 = (C.entryOf(camp, 'dsA', 'unit-dsA#1') || {}).xp || 0;
     const x2 = (C.entryOf(camp, 'dsA', 'unit-dsA#2') || {}).xp || 0;
     assert(x1 > 0 && x2 > x1, 'endMission credits each instance: ' + x1 + '/' + x2);
+  });
+
+  await test('reserves 11e: budget, arrival validation, reposition, teleport, deadline, movement truncation', async () => {
+    const E = require(path.join(ROOT, 'src', 'engine.js'));
+    // 1-4 budget 50%
+    assert(E.reserveBudgetFor(1000) === 500, '1000 => 500');
+    assert(E.reserveBudgetFor(2000) === 1000, '2000 => 1000');
+    assert(E.reserveLimitViolations({ totalPoints: 1000, reservedPoints: 500 }).length === 0, '500/1000 ok');
+    assert(E.reserveLimitViolations({ totalPoints: 1000, reservedPoints: 501 }).length > 0, '501/1000 refused');
+    assert(E.reserveLimitViolations({ totalPoints: 2000, reservedPoints: 1000 }).length === 0, '1000/2000 ok');
+    assert(E.reserveLimitViolations({ totalPoints: 2000, reservedPoints: 1001 }).length > 0, '1001/2000 refused');
+
+    // 5 Deep Strike round 2 anywhere >8"
+    const okDeep = E.arrivalViolations({ round:2, mode:'deepstrike', minRound:2, maxRound:3, minEnemyDistance:8, distanceToNearestEnemy:8.1, inEnemyZone:true, enemyZoneForbidden:false, offBoard:false, blockedTerrain:false, overlaps:false });
+    assert(okDeep.length === 0, 'deep strike round 2 ok: ' + okDeep.join('|'));
+    // 6 Ingress not on edge
+    const badEdge = E.arrivalViolations({ round:2, mode:'ingress', minRound:2, maxRound:3, minEnemyDistance:8, distanceToNearestEnemy:9, edgeDistance:7, maxEdgeDistance:6, inEnemyZone:false, enemyZoneForbidden:true, offBoard:false, blockedTerrain:false, overlaps:false });
+    assert(badEdge.some((r) => /bord/.test(r)), 'ingress edge refused');
+    // 7 exact 8" refused
+    const exact8 = E.arrivalViolations({ round:2, mode:'ingress', minRound:2, maxRound:3, minEnemyDistance:8, distanceToNearestEnemy:8.0, edgeDistance:3, maxEdgeDistance:6, inEnemyZone:false, enemyZoneForbidden:true, offBoard:false, blockedTerrain:false, overlaps:false });
+    assert(exact8.some((r) => /8/.test(r)), '8.0" is not allowed');
+    // 8 round 1 refused
+    const r1 = E.arrivalViolations({ round:1, mode:'deepstrike', minRound:2, maxRound:3, minEnemyDistance:8, distanceToNearestEnemy:12, inEnemyZone:false, enemyZoneForbidden:true, offBoard:false, blockedTerrain:false, overlaps:false });
+    assert(r1.some((r) => /Trop t/.test(r)), 'round 1 refused');
+    // 9 round 3 enemy zone ok (ingress)
+    const r3zone = E.arrivalViolations({ round:3, mode:'ingress', minRound:2, maxRound:3, minEnemyDistance:8, distanceToNearestEnemy:10, edgeDistance:2, maxEdgeDistance:6, inEnemyZone:true, enemyZoneForbidden:false, offBoard:false, blockedTerrain:false, overlaps:false });
+    assert(r3zone.length === 0, 'round 3 enemy zone ok for ingress: ' + r3zone.join('|'));
+    // 9b repositioned reserve (maxRound null) may arrive after round 3
+    const reproRound4 = E.arrivalViolations({ round:4, mode:'ingress', minRound:4, maxRound:null, minEnemyDistance:8, distanceToNearestEnemy:10, edgeDistance:2, maxEdgeDistance:6, inEnemyZone:true, enemyZoneForbidden:false, offBoard:false, blockedTerrain:false, overlaps:false });
+    assert(reproRound4.length === 0, 'repositioned reserve can arrive after round 3: ' + reproRound4.join('|'));
+    // 10 round 2 enemy zone refused for ingress
+    const r2zone = E.arrivalViolations({ round:2, mode:'ingress', minRound:2, maxRound:3, minEnemyDistance:8, distanceToNearestEnemy:10, edgeDistance:2, maxEdgeDistance:6, inEnemyZone:true, enemyZoneForbidden:true, offBoard:false, blockedTerrain:false, overlaps:false });
+    assert(r2zone.some((r) => /adverse/.test(r)), 'round 2 enemy zone refused');
+
+    // 11/12/16 traits from real datasheets
+    const rules = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'rules.json'), 'utf8'));
+    const lion = rules.datasheets.find((d) => d.name === "Le Lion (proxy Lion El'Jonson)");
+    const red = rules.datasheets.find((d) => d.name === 'The Red Terror');
+    const dwk = rules.datasheets.find((d) => d.name === 'Deathwing Knights');
+    const tyr = rules.datasheets.find((d) => d.name === 'Tyrannocyte');
+    assert(lion && red && dwk && tyr, 'datasheets present');
+    const trLion = E.reserveTraits(lion);
+    const trRed = E.reserveTraits(red);
+    const trDWK = E.reserveTraits(dwk);
+    const trTyr = E.reserveTraits(tyr);
+    assert(trLion.deepStrike && trLion.reposition && trLion.repositionPhase === 'command', 'Lion deep strike + reposition command phase');
+    assert(trLion.repositionIncludesFirstTurn === true, 'Lion can return including first turn');
+    assert(trRed.reposition && trRed.repositionPhase === 'fight', 'Red Terror reposition end of fight');
+    assert(trDWK.teleportHomer === true && trDWK.deepStrike === true, 'Deathwing Knights teleport homer + deep strike');
+    assert(trTyr.aerialSeeding === true && trTyr.countsAgainstLimit === false && trTyr.arrivalMinRound === 1, 'Tyrannocyte aerial seeding');
+
+    // 13 reserve deadline round 3 destroys initial reserves
+    const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', { runScripts: 'dangerously', url: 'http://localhost/' });
+    dom.window.__BOOT__ = { rules: { datasheets: [{ id:'sm1', name:'SM', models:[{M:'6"',T:'4',W:'2',Ld:'6+',Sv:'3+'}], weapons:[], abilities:[], keywords:[], points:100, pointsOptions:[{models:5,points:100}] }], detachments: [], missions: [{ id:'m1', name:'M1', rounds:5, table:{default:'44x30'}, deployment:{sm:{yMin:70,yMax:100},tyr:{yMin:0,yMax:30}}, objectives:[], primary:[] }], meta: {} }, overrides: { leaders: [] } };
+    const src = (name) => fs.readFileSync(path.join(ROOT, 'src', name), 'utf8');
+    const appSrc = src('app.js').replace(/\}\)\(\);\s*$/, 'window.__state=state; window.__enforceReserveDeadline=enforceReserveDeadline;\n})();');
+    dom.window.eval(src('engine.js') + '\n' + src('terrain.js') + '\n' + src('ai.js') + '\n' + src('campaign.js') + '\n' + appSrc);
+    const st = dom.window.__state;
+    const battle = { round: 3, log: [], table: {w:44,h:30}, terrain:[], objectives:[], reserveTokens:[], units: [ { id:'u1', side:'SM', name:'U1', datasheetId:'sm1', pointsCost:100, status:'active', woundsRemaining:2, modelsStart:1, modelCount:1, woundsPerModel:2, offTable:true, reserve:{kind:'initial', countsAgainstLimit:true, minRound:2, maxRound:3} } ] };
+    st.battle = battle;
+    const destroyed = dom.window.__enforceReserveDeadline(battle);
+    assert(destroyed === 1, 'deadline destroys initial reserve');
+    assert(battle.units[0].status === 'destroyed', 'unit destroyed after round 3');
+
+    // 15 Deep Strike invalid cases + Teleport Homer distance
+    const badTerrain = E.arrivalViolations({ round:2, mode:'deepstrike', minRound:2, maxRound:3, minEnemyDistance:8, distanceToNearestEnemy:12, inEnemyZone:false, enemyZoneForbidden:false, offBoard:false, blockedTerrain:true, overlaps:false });
+    assert(badTerrain.some((r) => /obstacle/.test(r)), 'impassable terrain refused');
+    const badOverlap = E.arrivalViolations({ round:2, mode:'deepstrike', minRound:2, maxRound:3, minEnemyDistance:8, distanceToNearestEnemy:12, inEnemyZone:false, enemyZoneForbidden:false, offBoard:false, blockedTerrain:false, overlaps:true });
+    assert(badOverlap.some((r) => /Chevauche/.test(r)), 'overlap refused');
+    const badOff = E.arrivalViolations({ round:2, mode:'deepstrike', minRound:2, maxRound:3, minEnemyDistance:8, distanceToNearestEnemy:12, inEnemyZone:false, enemyZoneForbidden:false, offBoard:true, blockedTerrain:false, overlaps:false });
+    assert(badOff.some((r) => /hors de la table/.test(r)), 'outside table refused');
+    const teleOk = E.arrivalViolations({ round:2, mode:'teleport', minRound:2, maxRound:3, minEnemyDistance:8, distanceToNearestEnemy:9, teleportDistance:2.5, teleportRange:3, inEnemyZone:false, enemyZoneForbidden:false, offBoard:false, blockedTerrain:false, overlaps:false });
+    assert(teleOk.length === 0, 'teleport homer <=3 ok');
+    const teleBad = E.arrivalViolations({ round:2, mode:'teleport', minRound:2, maxRound:3, minEnemyDistance:8, distanceToNearestEnemy:9, teleportDistance:3.2, teleportRange:3, inEnemyZone:false, enemyZoneForbidden:false, offBoard:false, blockedTerrain:false, overlaps:false });
+    assert(teleBad.some((r) => /Teleport Homer/.test(r)), 'teleport homer >3 refused');
+
+    // 14 offTable cannot move/charge (engine)
+    const off = { status:'active', woundsRemaining:2, offTable:true, turn:{} };
+    E.beginTurnFlags(off);
+    assert(E.canMove(off, { units:[off] }) === false, 'offTable unit cannot move');
+    assert(E.canCharge(off, { units:[off] }) === false, 'offTable unit cannot charge');
+
+    // 18-20 truncatePath
+    const tr = E.truncatePath([{x:0,y:0},{x:10,y:0}], 6);
+    assert(Math.abs(tr.length - 6) < 0.001, 'truncated to 6');
+    assert(Math.abs(tr.end.x - 6) < 0.001 && Math.abs(tr.end.y) < 0.001, 'endpoint at 6');
+    assert(tr.truncated === true, 'marked truncated');
+    const near = E.truncatePath([{x:0,y:0},{x:6.08,y:0}], 6.0);
+    assert(Math.abs(near.length - 6.0) < 0.001, 'small overrun truncated to budget');
+    const under = E.truncatePath([{x:0,y:0},{x:5.9,y:0}], 6.0);
+    assert(Math.abs(under.length - 5.9) < 0.001 && under.truncated === false, 'under budget untouched');
+    dom.window.close();
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

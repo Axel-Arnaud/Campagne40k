@@ -583,3 +583,79 @@ p { margin: 8px 0; }
 .log-reasoning { margin-top: 4px; }
 .log-reasoning summary { cursor: pointer; color: var(--muted); }
 .log-reasoning > div { padding-left: 12px; }
+
+/* ---------- Réserves (11e) ---------- */
+.reserve-card h2 { margin-bottom: 8px; }
+.reserve-budget { margin: 6px 0 10px; }
+.reserve-budget .small { line-height: 1.35; }
+.reserve-budget.ok .reserve-bar-fill { background: var(--sm); }
+.reserve-budget.bad .small { color: #f0a3a3; }
+.reserve-bar {
+  position: relative;
+  height: 6px;
+  margin-top: 6px;
+  border-radius: 999px;
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.reserve-bar-fill { height: 100%; width: 0; background: var(--accent); transition: width 120ms linear; }
+.reserve-bar-fill.over { background: #c0504d; }
+.reserve-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 0;
+  border-bottom: 1px solid #223041;
+}
+.reserve-entry:last-child { border-bottom: 0; }
+.reserve-entry .row { margin-top: 4px; }
+.reserve-placement,
+.reserve-rapid {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px;
+  margin: 8px 0;
+  background: var(--bg-2);
+}
+.reserve-rapid { border-color: #5a3d72; }
+.reserve-placement .error,
+.error { color: #f0a3a3; }
+
+/* Tokens Teleport Homer + aperçu d'arrivée sur le plateau. */
+.teleport-token { pointer-events: none; }
+.teleport-token-range {
+  fill: none;
+  stroke: #8fb7d6;
+  stroke-width: 0.35;
+  stroke-dasharray: 1.2 1.2;
+  opacity: 0.75;
+}
+.teleport-token-dot {
+  fill: #0b0f14;
+  stroke: #8fb7d6;
+  stroke-width: 0.4;
+}
+.teleport-token-label {
+  fill: #8fb7d6;
+  font-size: 3px;
+  text-anchor: middle;
+  dominant-baseline: middle;
+}
+.reserve-preview .reserve-preview-ring {
+  fill: rgba(143, 183, 214, 0.18);
+  stroke: #8fb7d6;
+  stroke-width: 0.35;
+  stroke-dasharray: 0.9 0.9;
+  pointer-events: none;
+}
+.reserve-preview.bad .reserve-preview-ring {
+  fill: rgba(192, 80, 77, 0.18);
+  stroke: #c0504d;
+}
+.reserve-preview-label {
+  fill: #8fb7d6;
+  font-size: 3px;
+  pointer-events: none;
+}
+.reserve-preview.bad .reserve-preview-label { fill: #f0a3a3; }

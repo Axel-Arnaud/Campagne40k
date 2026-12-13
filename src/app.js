@@ -460,7 +460,7 @@
   }
 
   function renderUnitBases(b, svg, tw, th, board) {
-    var live = (b.units || []).filter(function (u) { return isAlive(u); });
+    var live = (b.units || []).filter(function (u) { return isAlive(u) && !u.offTable; });
     var offsets = {};
     var z = (typeof state !== 'undefined' && state.ui && state.ui.zoom) || 1;
     var rect = null;
@@ -530,6 +530,595 @@
     return T.lineOfSight(unitInches(attacker), unitInches(target), terrainOf(), { flying: unitIsFlying(attacker) });
   }
 
+  /* ---------- Réserves 11e : état, validation, placement ----------
+   * Un seul champ optionnel par unité : u.reserve = { kind, deepStrike,
+   * teleport, source, sinceRound, origin, minRound, arrivedRound, ... } et
+   * u.offTable = true tant que l'unité n'est pas sur la table. Les vagues de
+   * mission (spawnReserves / u.isReserve) restent un mécanisme séparé.
+   * Aucun nom d'unité n'est codé en dur : tout vient des aptitudes de fiche.
+   */
+  function reserveTraitsOf(unit) { return E.reserveTraits(getDatasheet(unit && unit.datasheetId)); }
+  function unitInReserve(unit) { return !!(unit && unit.offTable && unit.reserve); }
+  function onTableUnits(b) { return ((b && b.units) || []).filter(function (u) { return isAlive(u) && !u.offTable; }); }
+
+  function abilitySourceName(unit, re) {
+    var ds = getDatasheet(unit && unit.datasheetId);
+    var list = (ds && ds.abilities) || [];
+    for (var i = 0; i < list.length; i += 1) {
+      var a = list[i];
+      var name = typeof a === 'string' ? '' : String(a.name || '');
+      var text = typeof a === 'string' ? a : String(a.text || '');
+      if (re.test(name + ' ' + text)) return name || 'Aptitude de fiche';
+    }
+    return 'Aptitude de fiche';
+  }
+
+  function unitPointsValue(unit) {
+    if (!unit) return 0;
+    var c = Number(unit.pointsCost);
+    if (isFinite(c) && c > 0) return c;
+    var ds = getDatasheet(unit.datasheetId);
+    var base = ds ? (Number(costFor(ds, unit.pickerSpec || {}).cost) || 0) : 0;
+    return base + (unit.enhancement ? enhancementPoints(unit.enhancement) : 0);
+  }
+  function armyPointsValue(b, side) {
+    return ((b && b.units) || []).filter(function (u) { return u.side === side; })
+      .reduce(function (sum, u) { return sum + unitPointsValue(u); }, 0);
+  }
+  function reservePointsOf(b, side) {
+    return ((b && b.units) || []).filter(function (u) {
+      return u.side === side && unitInReserve(u) && u.reserve.kind === 'initial' && u.reserve.countsAgainstLimit !== false;
+    }).reduce(function (sum, u) { return sum + unitPointsValue(u); }, 0);
+  }
+  /** Budget permanent : total d'armée, points réservés, plafond et restant. */
+  function reserveBudgetState(b, side) {
+    var total = armyPointsValue(b, side);
+    var limit = E.reserveBudgetFor(total);
+    var reserved = reservePointsOf(b, side);
+    return { total: total, limit: limit, reserved: reserved, free: Math.max(0, limit - reserved), ok: reserved <= limit + 0.0001 };
+  }
+
+  function candidateUnitAt(unit, pos) { return Object.assign({}, unit, { pos: { x: pos.x, y: pos.y } }); }
+
+  /** Pire distance d'un modèle au bord de table (règle « entièrement à 6" »). */
+  function unitIngressEdgeInches(b, unit, pos) {
+    var t = b.table || tableOf();
+    var tw = Number(t.w) || TW(), th = Number(t.h) || TH();
+    var models = modelPositions(candidateUnitAt(unit, pos), tw, th);
+    var worst = 0;
+    models.forEach(function (m) {
+      var d = Math.min(m.cx - m.r, tw - (m.cx + m.r), m.cy - m.r, th - (m.cy + m.r));
+      if (!isFinite(d)) d = 0;
+      if (d > worst) worst = d;
+    });
+    return Math.max(0, worst);
+  }
+
+  /** Distance bord de socle -> bord de socle de l'ennemi le plus proche. */
+  function nearestEnemyEdgeInches(b, unit, pos) {
+    var cand = candidateUnitAt(unit, pos);
+    var best = Infinity;
+    ((b && b.units) || []).forEach(function (o) {
+      if (o.side === unit.side || !isAlive(o) || o.offTable) return;
+      var d = unitEdgeInches(cand, o);
+      if (isFinite(d) && d < best) best = d;
+    });
+    return isFinite(best) ? best : null;
+  }
+
+  function inEnemyDeploymentZone(b, unit, pos) {
+    var mission = getMission(b.missionId);
+    var zone = mission && mission.deployment ? (unit.side === 'SM' ? mission.deployment.tyr : mission.deployment.sm) : null;
+    if (!zone) return false;
+    if (pos.y < zone.yMin || pos.y > zone.yMax) return false;
+    if (zone.xMin !== undefined && (pos.x < zone.xMin || pos.x > zone.xMax)) return false;
+    return true;
+  }
+
+  function teleportTokenFor(b, unitId) {
+    return ((b && b.reserveTokens) || []).find(function (tk) { return String(tk.unitId) === String(unitId) && !tk.used; }) || null;
+  }
+
+  /** Mode d'arrivée par défaut d'une unité (Teleport Homer > Deep Strike > Ingress). */
+  function reserveArrivalMode(b, unit) {
+    var tr = reserveTraitsOf(unit);
+    if (tr.teleportHomer && teleportTokenFor(b, unit.id)) return 'teleport';
+    if (tr.deepStrike) return 'deepstrike';
+    return 'ingress';
+  }
+
+  function arrivalFactsFor(b, unit, pos, mode) {
+    var tr = reserveTraitsOf(unit);
+    var chosen = mode || reserveArrivalMode(b, unit);
+    if (chosen !== 'teleport' && chosen !== 'deepstrike') chosen = 'ingress';
+    var token = chosen === 'teleport' ? teleportTokenFor(b, unit.id) : null;
+    var rsv = unit.reserve || {};
+    var explicitMax = Object.prototype.hasOwnProperty.call(rsv, 'maxRound') ? rsv.maxRound : undefined;
+    var maxRound;
+    if (explicitMax === null) maxRound = null; // repositionné : pas de deadline round 3
+    else if (explicitMax === undefined) maxRound = tr.arrivalMaxRound;
+    else maxRound = Number(explicitMax);
+    var facts = {
+      round: b.round,
+      mode: chosen,
+      minRound: rsv.minRound !== undefined && rsv.minRound !== null ? Number(rsv.minRound) : tr.arrivalMinRound,
+      maxRound: maxRound,
+      minEnemyDistance: chosen === 'deepstrike' ? (tr.deepStrikeMin || E.RESERVE.minEnemyDistance) : E.RESERVE.minEnemyDistance,
+      distanceToNearestEnemy: nearestEnemyEdgeInches(b, unit, pos),
+      // La zone de déploiement adverse n'est interdite qu'aux arrivées en Ingress
+      // (Deep Strike / Teleport Homer autorisent explicitement n'importe où).
+      enemyZoneForbidden: chosen === 'ingress' && Number(b.round) < E.RESERVE.enemyZoneFreeFromRound,
+      inEnemyZone: inEnemyDeploymentZone(b, unit, pos),
+      offBoard: !pos || !isFinite(pos.x) || !isFinite(pos.y) || pos.x < 0 || pos.x > 100 || pos.y < 0 || pos.y > 100
+    };
+    if (chosen === 'ingress') {
+      facts.edgeDistance = unitIngressEdgeInches(b, unit, pos);
+      facts.maxEdgeDistance = E.RESERVE.ingressEdge;
+    }
+    if (chosen === 'teleport') {
+      facts.teleportDistance = token ? distInches(token, pos) : null;
+      facts.teleportRange = E.RESERVE.teleportRange;
+    }
+    var t = b.table || tableOf();
+    var inside = pos && isFinite(pos.x) && isFinite(pos.y) ? T.insideTerrain({ x: pos.x / 100 * t.w, y: pos.y / 100 * t.h }, b.terrain || []) : null;
+    facts.blockedTerrain = !!(inside && (T.TYPES[inside.type] || {}).blocksMovement);
+    facts.overlaps = pos ? unitOverlapsOther(unit, pos, b) : false;
+    return facts;
+  }
+
+  function validateReserveArrival(b, unit, pos, mode) {
+    var facts = arrivalFactsFor(b, unit, pos, mode);
+    var reasons = E.arrivalViolations(facts);
+    return { ok: reasons.length === 0, reasons: reasons, facts: facts, mode: facts.mode };
+  }
+
+  /** Recherche déterministe d'une position légale (1" de pas), proche d'un objectif. */
+  function suggestReserveArrival(b, unit, mode) {
+    var t = b.table || tableOf();
+    var tw = Number(t.w) || TW(), th = Number(t.h) || TH();
+    var objectives = (b.objectives || []).map(function (o) { return { x: o.x / 100 * tw, y: o.y / 100 * th }; });
+    var chosen = mode || reserveArrivalMode(b, unit);
+    var best = null, bestScore = Infinity;
+    // Pas de 2" (1" pour un token Teleport Homer) : assez fin pour rester légal,
+    // assez grossier pour rester instantané sur une table 60x44.
+    var step = chosen === 'teleport' ? 1 : 2;
+    for (var y = 1; y <= th - 1; y += step) {
+      for (var x = 1; x <= tw - 1; x += step) {
+        var pos = inchesToBoard(x, y);
+        var res = validateReserveArrival(b, unit, pos, chosen);
+        if (!res.ok) continue;
+        var score = 0;
+        if (objectives.length) {
+          var bestD = Infinity;
+          objectives.forEach(function (o) {
+            var d = E.distPointsInches({ x: x, y: y }, o, t);
+            if (d < bestD) bestD = d;
+          });
+          score = bestD;
+        }
+        var enemyD = res.facts.distanceToNearestEnemy;
+        if (isFinite(enemyD)) score -= Math.min(6, enemyD) * 0.5;
+        if (score < bestScore) { bestScore = score; best = pos; }
+      }
+    }
+    return best;
+  }
+
+  /** Place une unité en réserve sur la table (validation incluse). */
+  function placeReserveOnTable(b, unit, pos, mode) {
+    var res = validateReserveArrival(b, unit, pos, mode);
+    if (!res.ok) return res;
+    var rsv = unit.reserve || {};
+    unit.pos = { x: pos.x, y: pos.y };
+    unit.offTable = false;
+    E.ensureTurnFlags(unit);
+    unit.turn.moved = true;
+    unit.turn.movedInches = getMove(unit); // l'ingress compte comme le mouvement de l'unité
+    unit.turn.action = 'ingress';
+    // 11e : une unité qui arrive des réserves ne peut pas faire de mouvement
+    // normal/avance/repli après l'ingress (déjà modélisé par moved=true) ;
+    // la charge reste possible au tour d'arrivée, sauf aptitude explicite
+    // de la fiche l'interdisant (ex. Trygon Subterranean Tunnels / tunnel).
+    var arrivalTraits = reserveTraitsOf(unit);
+    if (!arrivalTraits.chargeOnArrival) unit.turn.chargeBlocked = true;
+    if (res.mode === 'teleport') {
+      var tk = teleportTokenFor(b, unit.id);
+      if (tk) { tk.used = true; logEvent(b, 'Teleport Homer utilisé par ' + uName(unit) + ' (retiré de la table).'); }
+    }
+    var kind = rsv.kind || 'initial';
+    unit.reserve = Object.assign({}, rsv, { arrivedRound: b.round, arrivalMode: res.mode, kind: kind });
+    unit.arrivedFromReserve = { round: b.round, mode: res.mode, kind: kind };
+    (b.reserveTokens || []).forEach(function (t2) { if (t2.used) t2.removedRound = b.round; });
+    b.reserveTokens = (b.reserveTokens || []).filter(function (t2) { return !t2.used; });
+    // Le personnage attaché arrive avec son garde du corps (même unité).
+    attachedLeadersOf(b, unit.id, true).forEach(function (leader) {
+      if (!leader.offTable) return;
+      leader.offTable = false;
+      leader.reserve = Object.assign({}, unit.reserve);
+      E.ensureTurnFlags(leader);
+      leader.turn.moved = true;
+      leader.turn.movedInches = getMove(leader);
+      leader.turn.action = 'ingress';
+      if (unit.turn.chargeBlocked) leader.turn.chargeBlocked = true;
+    });
+    syncAttachedLeaders(b, unit);
+    if (unit.side === 'TYR') repairTyranidSeparation(b, unit.id);
+    var modeLabel = res.mode === 'deepstrike' ? 'Deep Strike' : (res.mode === 'teleport' ? 'Teleport Homer' : 'Ingress');
+    var origin = kind === 'repositioned' ? ' (repositionnée)' : '';
+    logEvent(b, 'Réserve : ' + uName(unit) + ' arrive en jeu — ' + modeLabel + origin + ' au round ' + b.round + '.');
+    return res;
+  }
+
+  /** Retour en réserves depuis la table, uniquement si la fiche l'autorise. */
+  function sendUnitToReserve(b, unit, opts) {
+    var o = opts || {};
+    var tr = reserveTraitsOf(unit);
+    if (!tr.reposition && !o.force) {
+      return { ok: false, reason: 'Aucune aptitude de repositionnement sur cette fiche.' };
+    }
+    if (E.isEngaged(unit, b)) return { ok: false, reason: 'Unité engagée : repositionnement impossible.' };
+    var source = o.source || abilitySourceName(unit, /strategic reserves/i);
+    unit.offTable = true;
+    unit.reserve = {
+      kind: 'repositioned',
+      deepStrike: !!tr.deepStrike,
+      teleport: !!tr.teleportHomer,
+      source: source,
+      sinceRound: b.round,
+      origin: { x: unit.pos.x, y: unit.pos.y },
+      minRound: tr.repositionIncludesFirstTurn ? b.round : b.round + 1,
+      maxRound: null,
+      countsAgainstLimit: false,
+      arrivedRound: null
+    };
+    // Personnage attaché = même unité : il quitte la table avec son garde du corps.
+    attachedLeadersOf(b, unit.id, true).forEach(function (leader) {
+      if (!isAlive(leader)) return;
+      leader.offTable = true;
+      leader.reserve = Object.assign({}, unit.reserve);
+    });
+    logEvent(b, uName(unit) + ' retourne en réserves (' + source + ') — arrivée à partir du round ' + unit.reserve.minRound + '.');
+    return { ok: true };
+  }
+
+  /** Distance minimale (bord de socle) d'une unité à un point en %. */
+  function minModelDistanceToPoint(b, unit, pt) {
+    var t = b.table || tableOf();
+    var tw = Number(t.w) || TW(), th = Number(t.h) || TH();
+    var models = modelPositions(unit, tw, th);
+    var best = Infinity;
+    models.forEach(function (m) {
+      var dx = m.cx - pt.x / 100 * tw;
+      var dy = m.cy - pt.y / 100 * th;
+      var d = Math.sqrt(dx * dx + dy * dy) - m.r;
+      if (d < best) best = d;
+    });
+    return Math.max(0, isFinite(best) ? best : 0);
+  }
+
+  /** Retire les tokens Teleport Homer survolés par un ennemi (fin de mouvement). */
+  function pruneTeleportTokens(b) {
+    var tokens = b.reserveTokens || [];
+    if (!tokens.length) return 0;
+    var removed = 0;
+    tokens.forEach(function (tk) {
+      if (tk.used) return;
+      var owner = (b.units || []).find(function (x) { return x.id === tk.unitId; });
+      var ownerSide = owner ? owner.side : 'SM';
+      var hit = (b.units || []).some(function (o) {
+        if (!isAlive(o) || o.offTable || o.side === ownerSide) return false;
+        return minModelDistanceToPoint(b, o, tk) <= E.RESERVE.teleportDeny + 1e-9;
+      });
+      if (hit) {
+        tk.used = true;
+        removed += 1;
+        logEvent(b, 'Teleport Homer retiré : un ennemi a terminé un mouvement à 1" ou moins du token.');
+      }
+    });
+    b.reserveTokens = tokens.filter(function (tk) { return !tk.used; });
+    return removed;
+  }
+
+  /** Fin de round 3 : les réserves initiales non arrivées sont détruites. */
+  function enforceReserveDeadline(b) {
+    if (Number(b.round) !== E.RESERVE.maxRound) return 0;
+    var destroyed = 0;
+    (b.units || []).forEach(function (u) {
+      if (!unitInReserve(u)) return;
+      if (u.reserve.kind !== 'initial') return;
+      if (u.reserve.countsAgainstLimit === false) return;
+      var tr = reserveTraitsOf(u);
+      if (tr.transport) return;
+      u.offTable = false;
+      u.status = 'destroyed';
+      u.woundsRemaining = 0;
+      destroyed += 1;
+      logEvent(b, 'Réserve non arrivée au round 3 : ' + uName(u) + ' est détruite (règle des réserves).');
+    });
+    return destroyed;
+  }
+
+  /* ---------- Interface de placement des réserves (pas de PC géré) ---------- */
+
+  function startReserveArrival(b, unitId, opts) {
+    var unit = (b.units || []).find(function (u) { return u.id === unitId; });
+    if (!unit || !unitInReserve(unit)) return;
+    var o = opts || {};
+    var mode = o.mode || reserveArrivalMode(b, unit);
+    var suggested = suggestReserveArrival(b, unit, mode);
+    state.ui.reserveArrival = { unitId: unit.id, mode: mode, pos: suggested, rapid: !!o.rapid, reasons: [] };
+    if (suggested) {
+      var res = validateReserveArrival(b, unit, suggested, mode);
+      state.ui.reserveArrival.reasons = res.reasons;
+    } else {
+      logEvent(b, 'Aucune position d\'arrivée légale trouvée pour ' + uName(unit) + ' (mode ' + mode + ').');
+    }
+    render();
+  }
+
+  function previewReserveArrival(b, pos) {
+    var st = state.ui.reserveArrival;
+    if (!st) return;
+    st.pos = pos;
+    var unit = b.units.find(function (u) { return u.id === st.unitId; });
+    if (unit) {
+      var res = validateReserveArrival(b, unit, pos, st.mode);
+      st.reasons = res.reasons;
+      if (!res.ok) logEvent(b, 'Arrivée refusée en (' + Math.round(pos.x) + ',' + Math.round(pos.y) + ') : ' + res.reasons.join(' '));
+    }
+    save(); render();
+  }
+
+  function confirmReserveArrival() {
+    var b = state.battle;
+    var st = state.ui.reserveArrival;
+    if (!b || !st) return;
+    var unit = b.units.find(function (u) { return u.id === st.unitId; });
+    if (!unit || !st.pos) { state.ui.reserveArrival = null; render(); return; }
+    var res = placeReserveOnTable(b, unit, st.pos, st.mode);
+    if (!res.ok) {
+      st.reasons = res.reasons;
+      logEvent(b, 'Arrivée impossible : ' + res.reasons.join(' '));
+      save(); render(); return;
+    }
+    var rapid = !!st.rapid;
+    state.ui.reserveArrival = null;
+    if (rapid) { b._tyrRapidIngressRound = b.round; b._tyrAwaitRapid = false; }
+    pruneTeleportTokens(b);
+    save();
+    if (rapid) continueTyranidPhase();
+    else render();
+  }
+
+  function cancelReserveArrival(continueTyranid) {
+    var b = state.battle;
+    var st = state.ui.reserveArrival;
+    state.ui.reserveArrival = null;
+    if (b && st && st.rapid && continueTyranid) {
+      b._tyrRapidIngressRound = b.round;
+      b._tyrAwaitRapid = false;
+      continueTyranidPhase();
+      return;
+    }
+    render();
+  }
+
+  function placeTeleportToken(b, unitId, pos) {
+    var unit = (b.units || []).find(function (u) { return u.id === unitId; });
+    if (!unit) return;
+    b.reserveTokens = b.reserveTokens || [];
+    var existing = b.reserveTokens.find(function (tk) { return tk.unitId === unitId; });
+    if (existing) { existing.x = pos.x; existing.y = pos.y; }
+    else b.reserveTokens.push({ id: uid('token'), unitId: unitId, x: pos.x, y: pos.y, round: 0, used: false });
+    state.ui.tokenPlacementUnitId = null;
+    logEvent(b, 'Teleport Homer posé pour ' + uName(unit) + ' en (' + Math.round(pos.x) + ',' + Math.round(pos.y) + ').');
+    save(); render();
+  }
+
+  function startTokenPlacement(b, unitId) {
+    state.ui.tokenPlacementUnitId = unitId;
+    state.ui.reserveArrival = null;
+    logEvent(b, 'Cliquez sur la table pour poser le token Teleport Homer (déploiement uniquement).');
+    render();
+  }
+
+  /** Conditions de repositionnement lues dans la fiche (aucun nom en dur). */
+  function canRepositionNow(b, unit) {
+    if (!unit || unit.offTable || !isAlive(unit)) return false;
+    if (isAttachedLeader(unit)) return false;
+    var tr = reserveTraitsOf(unit);
+    if (!tr.reposition) return false;
+    // L'aptitude est utilisable à chaque phase indiquée, pas une fois par bataille.
+    if (Number(unit.repositionRound) === Number(b.round)) return false;
+    if (E.isEngaged(unit, b)) return false;
+    if (b.phase === 'deploy') return false;
+    // « In your Command phase » : notre tour joueur commence par le Mouvement.
+    if (tr.repositionPhase === 'command') return b.phase === 'player' && b.playerStep === 'move';
+    // « At the end of the Fight phase » (Subterranean Hunter).
+    if (tr.repositionPhase === 'fight') return b.phase === 'player' && b.playerStep === 'fight';
+    return false;
+  }
+
+  /** Panneau Réserves permanent : budget, limite, restant et actions contextuelles. */
+  function renderReservePanel(b) {
+    var card = el('div', { className: 'card reserve-card' });
+    card.appendChild(el('h2', { text: 'Réserves' }));
+
+    ['SM', 'TYR'].forEach(function (side) {
+      var budget = reserveBudgetState(b, side);
+      var label = side === 'SM' ? 'Flame Bearers' : 'Tyranides';
+      var line = el('div', { className: 'reserve-budget ' + (budget.ok ? 'ok' : 'bad') });
+      line.appendChild(el('div', { className: 'small', text: label + ' — réserves initiales : ' + budget.reserved + ' / ' + budget.limit + ' pts (plafond 50 % de ' + budget.total + ' pts) · restant ' + budget.free + ' pts' }));
+      var barWrap = el('div', { className: 'reserve-bar' });
+      var pct = budget.limit > 0 ? Math.min(100, (budget.reserved / budget.limit) * 100) : 0;
+      var bar = el('div', { className: 'reserve-bar-fill' + (budget.ok ? '' : ' over') });
+      bar.style.width = pct + '%';
+      barWrap.appendChild(bar);
+      line.appendChild(barWrap);
+      card.appendChild(line);
+    });
+
+    // Fenêtre Rapid Ingress : offerte une fois par round pendant le mouvement tyranide.
+    if (b._tyrAwaitRapid && !state.ui.reserveArrival) {
+      var rapids = rapidIngressCandidates(b);
+      if (rapids.length) {
+        var rapidBox = el('div', { className: 'subcard reserve-rapid' });
+        rapidBox.appendChild(el('h3', { text: 'Rapid Ingress (round ' + b.round + ')' }));
+        rapidBox.appendChild(el('div', { className: 'small', text: 'Avant les tirs tyranides, une unité en réserve peut arriver (arrivée légale vérifiée, PC non gérés par l\'app).' }));
+        var rapidRow = el('div', { className: 'row wrap' });
+        rapidRow.appendChild(btn('Faire arriver' + (rapids.length > 1 ? ' (' + rapids.length + ' éligibles)' : ''), {
+          className: 'primary small-btn',
+          onClick: function () { startReserveArrival(b, rapids[0].id, { rapid: true }); }
+        }));
+        rapidRow.appendChild(btn('Continuer la phase tyranide', { className: 'small-btn ghost', onClick: function () { skipRapidIngress(); } }));
+        rapidBox.appendChild(rapidRow);
+        card.appendChild(rapidBox);
+      }
+    }
+
+    var smReserve = (b.units || []).filter(function (u) { return u.side === 'SM' && unitInReserve(u); });
+    var tyrReserve = (b.units || []).filter(function (u) { return u.side === 'TYR' && unitInReserve(u); });
+
+    // Mode d'arrivée en cours : une seule unité à la fois, position au clic.
+    var st = state.ui.reserveArrival;
+    if (st) {
+      var stUnit = (b.units || []).find(function (u) { return u.id === st.unitId; });
+      var box = el('div', { className: 'subcard reserve-placement' });
+      box.appendChild(el('h3', { text: 'Arrivée : ' + (stUnit ? uName(stUnit) : 'unité') }));
+      var modeLabel = st.mode === 'deepstrike' ? 'Deep Strike' : (st.mode === 'teleport' ? 'Teleport Homer' : 'Ingress');
+      box.appendChild(el('div', { className: 'small', text: 'Mode : ' + modeLabel + (st.rapid ? ' (Rapid Ingress)' : '') + ' — cliquez sur la table pour choisir la position.' }));
+      if (st.pos) box.appendChild(el('div', { className: 'small muted', text: 'Position proposée : (' + Math.round(st.pos.x) + ', ' + Math.round(st.pos.y) + ').' }));
+      if (st.reasons && st.reasons.length) st.reasons.forEach(function (r) { box.appendChild(el('div', { className: 'small error', text: '• ' + r })); });
+      else box.appendChild(el('div', { className: 'small', text: 'Position légale.' }));
+      var row = el('div', { className: 'row wrap' });
+      row.appendChild(btn('Confirmer l\'arrivée', {
+        className: 'primary small-btn',
+        disabled: !st.pos || !!(st.reasons && st.reasons.length),
+        onClick: function () { confirmReserveArrival(); }
+      }));
+      row.appendChild(btn('Annuler', { className: 'small-btn ghost', onClick: function () { cancelReserveArrival(false); } }));
+      box.appendChild(row);
+      card.appendChild(box);
+    }
+
+    if (state.ui.tokenPlacementUnitId) {
+      var tkUnit = (b.units || []).find(function (u) { return u.id === state.ui.tokenPlacementUnitId; });
+      var tkBox = el('div', { className: 'subcard' });
+      tkBox.appendChild(el('div', { className: 'small', text: 'Pose du token Teleport Homer de ' + (tkUnit ? uName(tkUnit) : 'l\'unité') + ' : cliquez sur la table.' }));
+      tkBox.appendChild(btn('Annuler', { className: 'small-btn ghost', onClick: function () { state.ui.tokenPlacementUnitId = null; render(); } }));
+      card.appendChild(tkBox);
+    }
+
+    function reserveEntry(u, side) {
+      var entry = el('div', { className: 'reserve-entry' });
+      var tr = reserveTraitsOf(u);
+      var kind = u.reserve && u.reserve.kind === 'repositioned' ? 'repositionnée' : 'initiale';
+      var modeText = tr.teleportHomer && teleportTokenFor(b, u.id) ? 'Teleport Homer' : (tr.deepStrike ? 'Deep Strike' : 'Ingress');
+      entry.appendChild(el('div', { className: 'small', text: uName(u) + ' — ' + unitPointsValue(u) + ' pts · réserve ' + kind + ' · ' + modeText + (u.reserve && u.reserve.sinceRound !== null && u.reserve.sinceRound !== undefined ? ' · depuis le round ' + (u.reserve.sinceRound === 0 ? 'déploiement' : u.reserve.sinceRound) : '') }));
+      var minR = u.reserve && u.reserve.minRound !== null && u.reserve.minRound !== undefined ? Number(u.reserve.minRound) : tr.arrivalMinRound;
+      var maxR = u.reserve && u.reserve.maxRound !== null && u.reserve.maxRound !== undefined ? Number(u.reserve.maxRound) : tr.arrivalMaxRound;
+      entry.appendChild(el('div', { className: 'small muted', text: 'Fenêtre d\'arrivée : round ' + minR + (maxR ? ' à ' + maxR : '') + (u.reserve && u.reserve.countsAgainstLimit === false ? ' · hors limite des 50 %' : '') }));
+
+      var row = el('div', { className: 'row wrap' });
+      var canArriveNow = (b.phase === 'player' && b.playerStep === 'move') || (side === 'TYR' && b.phase === 'tyranid');
+      if (side === 'SM') {
+        row.appendChild(btn('Faire arriver', {
+          className: 'small-btn primary',
+          disabled: !canArriveNow || !!b.pending || !!state.ui.reserveArrival,
+          title: canArriveNow ? 'Choisir la position d\'arrivée sur la table' : 'Les réserves arrivent à l\'étape Renforts de votre phase de Mouvement',
+          onClick: function () { startReserveArrival(b, u.id); }
+        }));
+        if (tr.teleportHomer && b.phase === 'deploy' && !teleportTokenFor(b, u.id) && !u.reserveTokenPlaced) {
+          row.appendChild(btn('Poser le token', {
+            className: 'small-btn',
+            onClick: function () { startTokenPlacement(b, u.id); }
+          }));
+        }
+        if (u.reserve && u.reserve.kind === 'initial' && b.phase === 'deploy') {
+          row.appendChild(btn('Retirer de la réserve', {
+            className: 'small-btn ghost',
+            onClick: function () {
+              if (!window.confirm('Remettre ' + uName(u) + ' sur la table au déploiement ?')) return;
+              var origin = u.reserve && u.reserve.origin ? { x: u.reserve.origin.x, y: u.reserve.origin.y } : null;
+              var zone = getMission(b.missionId).deployment.sm;
+              var placed = null;
+              function trySpot(p) {
+                if (!p) return false;
+                if (!canDeployAt(b, u, p).ok) return false;
+                if (unitOverlapsOther(u, p, b)) return false;
+                placed = p; return true;
+              }
+              trySpot(origin);
+              var zy = zone ? (zone.yMin + zone.yMax) / 2 : 88;
+              var zx0 = zone && zone.xMin !== undefined ? zone.xMin + 2 : 12;
+              var zx1 = zone && zone.xMax !== undefined ? zone.xMax - 2 : 88;
+              if (!placed) {
+                var t = b.table || tableOf();
+                for (var sy = (zone ? zone.yMin + 1 : 70); sy <= (zone ? zone.yMax - 1 : 96) && !placed; sy += 1) {
+                  for (var sx = zx0; sx <= zx1 && !placed; sx += 1) trySpot(inchesToBoard(sx, sy));
+                }
+              }
+              if (!placed) placed = { x: 50, y: E.clamp(zy, 3, 97) };
+              u.offTable = false;
+              u.reserve = null;
+              u.pos = { x: placed.x, y: placed.y };
+              attachedLeadersOf(b, u.id, true).forEach(function (leader) {
+                if (!leader.offTable) return;
+                leader.offTable = false;
+                leader.reserve = null;
+                leader.pos = { x: placed.x, y: placed.y };
+              });
+              syncAttachedLeaders(b, u);
+              logEvent(b, uName(u) + ' replacé sur la table au déploiement.');
+              save(); render();
+            }
+          }));
+        }
+      } else {
+        row.appendChild(el('span', { className: 'small muted', text: 'Décidée par l\'IA tyranide (arrivée automatique).' }));
+      }
+      entry.appendChild(row);
+      return entry;
+    }
+
+    if (smReserve.length) {
+      card.appendChild(el('h3', { text: 'Flame Bearers hors table' }));
+      smReserve.forEach(function (u) { card.appendChild(reserveEntry(u, 'SM')); });
+    }
+    if (tyrReserve.length) {
+      card.appendChild(el('h3', { text: 'Tyranides hors table' }));
+      tyrReserve.forEach(function (u) { card.appendChild(reserveEntry(u, 'TYR')); });
+    }
+    if (!smReserve.length && !tyrReserve.length) {
+      card.appendChild(el('p', { className: 'small muted', text: 'Aucune unité en réserve actuellement.' }));
+    }
+
+    // Repositionnement : uniquement les unités dont la fiche l'autorise.
+    if (b.phase === 'player' && !b.pending) {
+      var candidates = (b.units || []).filter(function (u) { return u.side === 'SM' && canRepositionNow(b, u); });
+      if (candidates.length) {
+        card.appendChild(el('h3', { text: 'Retour en réserves (aptitude de fiche)' }));
+        candidates.forEach(function (u) {
+          var row = el('div', { className: 'row wrap reserve-entry' });
+          row.appendChild(el('span', { className: 'small', text: uName(u) + ' — ' + (reserveTraitsOf(u).repositionPhase === 'fight' ? 'fin de phase de Combat' : 'début de tour') }));
+          row.appendChild(btn('Repositionner', {
+            className: 'small-btn',
+            onClick: function () {
+              var r = sendUnitToReserve(b, u, {});
+              if (!r.ok) { logEvent(b, 'Repositionnement refusé : ' + r.reason); save(); render(); return; }
+              u.repositionRound = b.round;
+              save(); render();
+            }
+          }));
+          card.appendChild(row);
+        });
+      }
+    }
+
+    card.appendChild(el('p', { className: 'small muted', text: 'Rappel 11e : arrivée dès le round 2 (Ingress à 6" d\'un bord, strictement plus de 8" d\'un ennemi ; Deep Strike n\'importe où). Les réserves initiales non arrivées sont détruites à la fin du round 3. PC non gérés par l\'app.' }));
+    return card;
+  }
+
   function setSaveError(msg) {
     state.ui.saveError = msg ? String(msg) : '';
     state.ui.saveErrorAt = msg ? nowText() : null;
@@ -582,6 +1171,9 @@
       }
       n.instanceId = String(n.instanceId || n.id);
       n.turn = n.turn && typeof n.turn === 'object' ? n.turn : { moved: false, advanced: false, fellBack: false, shot: false, charged: false, fought: false, action: '' };
+      // Réserves (11e) : champs optionnels, jamais inventés sur une vieille partie.
+      n.reserve = n.reserve && typeof n.reserve === 'object' ? n.reserve : null;
+      n.offTable = !!(n.offTable && n.reserve);
       if (!Array.isArray(n.modelPositions)) n.modelPositions = undefined;
       if (n.side !== 'SM' && n.side !== 'TYR') n.side = /tyr/i.test(String(n.faction || '')) ? 'TYR' : n.side;
       return n;
@@ -592,6 +1184,9 @@
     b.log = Array.isArray(b.log) ? b.log : [];
     b.tyrMoveTrails = Array.isArray(b.tyrMoveTrails) ? b.tyrMoveTrails : [];
     b.reservesArrived = Array.isArray(b.reservesArrived) ? b.reservesArrived : [];
+    b.reserveTokens = Array.isArray(b.reserveTokens) ? b.reserveTokens.filter(function (tk) { return tk && typeof tk.x === 'number' && typeof tk.y === 'number'; }) : [];
+    if (b._tyrRapidIngressRound === undefined) b._tyrRapidIngressRound = 0;
+    if (b._tyrAwaitRapid === undefined) b._tyrAwaitRapid = false;
     // Tyranids AI-only: keep legacy fields but do not require them.
     if (b.tyrDetachmentIds === undefined) b.tyrDetachmentIds = [];
     if (b.tyrDetachmentId === undefined) b.tyrDetachmentId = null;
@@ -962,6 +1557,68 @@
     return battle.terrain;
   }
 
+  /** L'IA tyranide décide elle-même qui commence en réserve (plafond 50 %). */
+  function chooseTyranidReserves(battle) {
+    var tyr = (battle.units || []).filter(function (u) { return u.side === 'TYR' && isAlive(u); });
+    if (!tyr.length) return;
+    var descriptors = tyr.map(function (u) {
+      var tr = reserveTraitsOf(u);
+      var ds = getDatasheet(u.datasheetId);
+      var kws = ((ds && ds.keywords) || []).map(function (k) { return String(k).toLowerCase(); });
+      return {
+        id: u.id, name: uName(u), points: unitPointsValue(u),
+        deepStrike: !!tr.deepStrike,
+        reposition: !!tr.reposition,
+        synapse: kws.indexOf('synapse') !== -1,
+        countsAgainstLimit: tr.countsAgainstLimit !== false,
+        aerialOnly: !!tr.aerialSeeding
+      };
+    });
+    var plan = AI.reservePlan(descriptors, { targetRatio: 0.35 });
+    var plannedIds = plan.ids.slice();
+    var reservedIds = {};
+    function canReserveId(id) {
+      var next = tyr.filter(function (u) { return !reservedIds[u.id] && String(u.id) !== String(id); });
+      if (next.length < 2) return false;
+      var hasSynapse = next.some(function (u) { return descriptors.find(function (d) { return String(d.id) === String(u.id); }) && (descriptors.find(function (d) { return String(d.id) === String(u.id); }) || {}).synapse; });
+      var totalSynapse = descriptors.some(function (d) { return d.synapse; });
+      if (totalSynapse && !hasSynapse) return false;
+      return true;
+    }
+    (battle.units || []).forEach(function (u) {
+      if (u.side !== 'TYR') return;
+      var tr = reserveTraitsOf(u);
+      var forced = !!tr.aerialSeeding;
+      if (!forced && plannedIds.indexOf(u.id) === -1) return;
+      if (!forced && !canReserveId(u.id)) return;
+      if (forced && !canReserveId(u.id)) {
+        logEvent(battle, uName(u) + ' doit démarrer en réserve (aptitude de fiche), mais aucune unité relais sûre ne reste : réserve forcée, garde minimale impossible.');
+      }
+      reservedIds[u.id] = true;
+      u.offTable = true;
+      u.reserve = {
+        kind: 'initial',
+        deepStrike: !!tr.deepStrike,
+        teleport: !!tr.teleportHomer,
+        source: forced ? abilitySourceName(u, /aerial seeding/i) : 'Plan de la Ruche',
+        sinceRound: 0,
+        origin: { x: u.pos.x, y: u.pos.y },
+        minRound: tr.arrivalMinRound,
+        maxRound: tr.arrivalMaxRound,
+        countsAgainstLimit: tr.countsAgainstLimit !== false,
+        arrivedRound: null
+      };
+    });
+    var actual = descriptors.filter(function (d) { return !!reservedIds[d.id]; });
+    var actualPts = actual.reduce(function (s, d) { return s + (Number(d.points) || 0); }, 0);
+    if (actual.length) {
+      var reasons = actual.map(function (d) { return d.name + ' en réserve (' + (Number(d.points) || 0) + ' pts' + (d.deepStrike ? ', Deep Strike' : '') + (d.aerialOnly ? ', Aerial Seeding' : '') + ')'; });
+      logEvent(battle, 'Réserves tyranides (' + actualPts + ' / ' + plan.limit + ' pts max) : ' + reasons.join(' ; ') + '.');
+    } else if (plan.reasons.length) {
+      logEvent(battle, 'Réserves tyranides : aucune réserve sûre (garde minimale sur table).');
+    }
+  }
+
   function newBattle(config) {
     var mission = getMission(config.missionId);
     var sizeId = config.tableSize || (mission && mission.table && mission.table.default) || '44x30';
@@ -1000,7 +1657,8 @@
       pending: null,
       lastMove: null,
       tyrMoveTrails: [],
-      reservesArrived: []
+      reservesArrived: [],
+      reserveTokens: []
     };
     var _poolUse = {};
     var _smSpecIdx = 0, _tyrSpecIdx = 0;
@@ -1040,6 +1698,7 @@
         battle.units.push(u);
       }
     });
+    chooseTyranidReserves(battle);
     placeDefaults(battle);
     attachLeaders(battle, config.leaderAttachments);
     (battle.units || []).forEach(function (u) { if (!isAttachedLeader(u)) syncAttachedLeaders(battle, u); });
@@ -1055,8 +1714,8 @@
     var mission = getMission(battle.missionId);
     var smZone = mission && mission.deployment ? mission.deployment.sm : null;
     var tyrZone = mission && mission.deployment ? mission.deployment.tyr : null;
-    var sm = battle.units.filter(function (u) { return u.side === 'SM'; });
-    var tyr = battle.units.filter(function (u) { return u.side === 'TYR'; });
+    var sm = battle.units.filter(function (u) { return u.side === 'SM' && !u.offTable; });
+    var tyr = battle.units.filter(function (u) { return u.side === 'TYR' && !u.offTable; });
     var smY = smZone ? (smZone.yMin + smZone.yMax) / 2 : 88;
     var tyrY = tyrZone ? (tyrZone.yMin + tyrZone.yMax) / 2 : 12;
     var smX0 = smZone && smZone.xMin !== undefined ? smZone.xMin : 15;
@@ -1115,7 +1774,7 @@
 
   function repairTyranidSeparation(battle, onlyUnitId) {
     var table = battle.table || { w: TW(), h: TH() };
-    var tyr = (battle.units || []).filter(function (u) { return u.side === 'TYR' && isAlive(u) && (!onlyUnitId || u.id === onlyUnitId); });
+    var tyr = (battle.units || []).filter(function (u) { return u.side === 'TYR' && isAlive(u) && !u.offTable && (!onlyUnitId || u.id === onlyUnitId); });
     function tyrOverlap(u) { return unitOverlapsOther(u, u.pos, battle, function (o) { return o.side === 'TYR'; }); }
     function tryCandidate(u, candidate) {
       u.pos = candidate;
@@ -1267,15 +1926,14 @@
       }
       var remaining = Math.max(0, maxTotal - ((unit.turn && unit.turn.movedInches) || 0));
       var startP = (drag && drag.startPos) || { x: unit.pos.x, y: unit.pos.y };
-      var dx = (pos.x - startP.x) / 100 * TW();
-      var dy = (pos.y - startP.y) / 100 * TH();
-      var d = Math.sqrt(dx * dx + dy * dy);
-      if (d > remaining && d > 0) {
-        var ratio = remaining / d;
-        var limited = snapPos(inchesToBoard(startP.x / 100 * TW() + dx * ratio, startP.y / 100 * TH() + dy * ratio));
-        if (!limited) return null;
-        pos = limited;
+      var plan = planMoveRoute(battle, unit, startP, pos, modeNow, remaining);
+      if (!plan.ok) {
+        state.ui._plan = { ok: false, error: plan.error, distance: 0, remaining: remaining };
+        return { x: startP.x, y: startP.y };
       }
+      // Aperçu = destination réellement validée (même trajet, même budget).
+      pos = plan.endPos;
+      state.ui._plan = { ok: true, distance: plan.distance, remaining: remaining, truncated: plan.truncated, routed: plan.routed };
       pos.x = E.clamp(pos.x, 2, 98);
       pos.y = E.clamp(pos.y, 2, 98);
     }
@@ -1329,6 +1987,7 @@
       phase: b.phase,
       step: b.playerStep
     };
+    state.ui._plan = null;
   }
 
   function endDrag(evt) {
@@ -1388,8 +2047,16 @@
     if (!rawEventPos) return;
     var pos = snapPos(rawEventPos);
     if (!pos) return;
+    if (state.ui.tokenPlacementUnitId) {
+      placeTeleportToken(b, state.ui.tokenPlacementUnitId, pos);
+      return;
+    }
+    if (state.ui.reserveArrival) {
+      previewReserveArrival(b, pos);
+      return;
+    }
     if (b.phase === 'deploy') {
-      var unit = b.units.find(function (u) { return u.id === state.ui.selectedUnitId && u.side === 'SM'; });
+      var unit = b.units.find(function (u) { return u.id === state.ui.selectedUnitId && u.side === 'SM' && !u.offTable; });
       if (!unit) { logEvent(b, 'Sélectionnez une unité SM puis cliquez sur la zone sud.'); save(); render(); return; }
       var dep = canDeployAt(b, unit, pos);
       if (!dep.ok) { logEvent(b, dep.reason); save(); render(); return; }
@@ -1576,6 +2243,62 @@
     return routeLength(points);
   }
 
+  /**
+   * Trajet réel (pouces) d'un déplacement : ligne droite quand elle est libre,
+   * détour quand le terrain bloque, tronqué au budget restant. Utilisé à
+   * l'identique par l'aperçu (glisser) et la validation (relâcher), pour que
+   * la distance affichée soit exactement celle qui est validée.
+   */
+  function planMoveRoute(battle, unit, startPos, destPos, mode, remaining) {
+    var t = battle.table || tableOf();
+    var tw = Number(t.w) > 0 ? Number(t.w) : TW();
+    var th = Number(t.h) > 0 ? Number(t.h) : TH();
+    var fromIn = { x: startPos.x / 100 * tw, y: startPos.y / 100 * th };
+    var toIn = { x: destPos.x / 100 * tw, y: destPos.y / 100 * th };
+    var flying = hasKeyword(unit, 'Fly');
+    var terrain = battle.terrain || [];
+    var budget = Math.max(0, Number(remaining) || 0);
+    var directBlocked = !flying && T.movementBlocked(fromIn, toIn, terrain, { flying: false }).blocked;
+    var route = [fromIn, toIn];
+    if (directBlocked) {
+      var raw = T.findPath(fromIn, toIn, t, terrain, { flying: false, cell: 1 });
+      if (!raw || !raw.length) return { ok: false, error: 'Chemin bloqué : aucun contournement valide.' };
+      route = raw.slice();
+      route[0] = fromIn;
+      route[route.length - 1] = toIn;
+      if (!routeClear(route, terrain, flying)) return { ok: false, error: 'Chemin bloqué : contournement invalide.' };
+    }
+    var directLen = E.distPointsInches(fromIn, toIn, t);
+    var routeLen = routeLength(route);
+    var endIn = toIn;
+    var truncated = false;
+    var distance = routeLen;
+    if (routeLen > budget + 1e-6) {
+      if (budget <= 0.01) return { ok: false, error: 'Aucun mouvement restant.' };
+      var cut = E.truncatePath(route, budget);
+      endIn = cut.end || fromIn;
+      distance = cut.length;
+      truncated = true;
+      if (E.distPointsInches(fromIn, endIn, t) <= 0.01) return { ok: false, error: 'Aucun mouvement restant.' };
+    }
+    // Fly ignore le décor pour le trajet, mais ne peut pas terminer dans un
+    // obstacle infranchissable (aucune figurine ne peut s'y arrêter).
+    var landed = T.insideTerrain(endIn, terrain);
+    if (landed && (T.TYPES[landed.type] || {}).blocksMovement) {
+      return { ok: false, error: 'Destination dans un obstacle infranchissable (' + ((T.TYPES[landed.type] || {}).label || 'terrain') + ').' };
+    }
+    return {
+      ok: true,
+      endPos: inchesToBoard(endIn.x, endIn.y),
+      endIn: endIn,
+      distance: distance,
+      directDistance: directLen,
+      routed: routeLen > directLen + 0.01,
+      truncated: truncated,
+      route: route
+    };
+  }
+
   function finalizeMove(battle, unit, startPos, destPos, mode) {
     E.ensureTurnFlags(unit);
     if (!isAlive(unit)) return { ok: false, error: 'Unité détruite.' };
@@ -1601,40 +2324,27 @@
     var remaining = Math.max(0, maxTotal - (unit.turn.movedInches || 0));
     if (remaining <= 0.01) return { ok: false, error: 'Aucun mouvement restant.' };
 
-    var dx = (destPos.x - startPos.x) / 100 * TW();
-    var dy = (destPos.y - startPos.y) / 100 * TH();
-    var dist = Math.sqrt(dx * dx + dy * dy);
-    if (dist <= 0.05) return { ok: false, error: 'Aucun déplacement.' };
+    // Un seul et même trajet pour l'aperçu et la validation ; à la limite on
+    // tronque au budget restant au lieu d'annuler un mouvement légal.
+    var plan = planMoveRoute(battle, unit, startPos, destPos, mode, remaining);
+    if (!plan.ok) return { ok: false, error: plan.error };
+    if (plan.distance <= 0.05) return { ok: false, error: 'Aucun déplacement.' };
+    var endPos = plan.endPos;
 
-    var wouldEnd = Object.assign({}, unit, { pos: { x: destPos.x, y: destPos.y } });
+    var wouldEnd = Object.assign({}, unit, { pos: { x: endPos.x, y: endPos.y } });
     var tooClose = battle.units.some(function (other) {
-      return other.id !== unit.id && other.side !== unit.side && isAlive(other) && unitEdgeInches(wouldEnd, other) <= E.RULES.engagementHorizontal;
+      return other.id !== unit.id && other.side !== unit.side && isAlive(other) && !other.offTable && unitEdgeInches(wouldEnd, other) <= E.RULES.engagementHorizontal;
     });
     if (tooClose) {
       if (mode === 'fallback') return { ok: false, error: 'Repli invalide: finirait à 2\" d\'un ennemi.' };
       return { ok: false, error: 'Mouvement invalide: finirait à 2\" d\'un ennemi (déclarez une charge).' };
     }
-
-    // terrain (règles 11e) : routage détourné (coudes/courbes lissées), longueur totale maximale conservée
-    var flying = hasKeyword(unit, 'Fly');
-    var fromIn = { x: startPos.x / 100 * TW(), y: startPos.y / 100 * TH() };
-    var toIn = { x: destPos.x / 100 * TW(), y: destPos.y / 100 * TH() };
-    var routeDistance = routeDistanceAroundTerrain(fromIn, toIn, flying, remaining);
-    if (routeDistance === null) {
-      return { ok: false, error: 'Chemin bloqué ou destination infranchissable : aucun contournement valide.' };
-    }
-    if (routeDistance > remaining + 0.0001) {
-      return { ok: false, error: 'Trop loin sur le chemin détourné (' + routeDistance.toFixed(1) + '" > ' + remaining.toFixed(1) + '" restants).' };
-    }
-    var landed = T.insideTerrain(toIn, terrainOf());
-    if (landed && (T.TYPES[landed.type] || {}).blocksMovement) {
-      return { ok: false, error: 'Destination dans un obstacle infranchissable (' + ((T.TYPES[landed.type] || {}).label || 'terrain') + ').' };
-    }
-    if (unit.side === 'TYR' && unitOverlapsOther(unit, destPos, battle, function (o) { return o.side === 'TYR'; })) {
+    if (unit.side === 'TYR' && unitOverlapsOther(unit, endPos, battle, function (o) { return o.side === 'TYR'; })) {
       return { ok: false, error: 'Mouvement invalide: destination superposée avec une unité Tyranide.' };
     }
 
-    unit.pos = { x: destPos.x, y: destPos.y };
+    var routeDistance = plan.distance;
+    unit.pos = { x: endPos.x, y: endPos.y };
     syncAttachedLeaders(battle, unit);
     unit.turn.moved = true;
     unit.turn.advanced = (mode === 'advance');
@@ -1644,9 +2354,11 @@
     if (!Array.isArray(unit.turn.moveHistory)) unit.turn.moveHistory = [];
     unit.turn.moveHistory.push({ from: { x: startPos.x, y: startPos.y }, to: { x: unit.pos.x, y: unit.pos.y }, dist: routeDistance, mode: mode, round: battle.round, phase: battle.phase, step: battle.playerStep });
     state.ui.lastMove = { unitId: unit.id, from: { x: startPos.x, y: startPos.y }, to: { x: unit.pos.x, y: unit.pos.y }, mode: mode, advanceRoll: unit.turn._advanceRoll || unit.turn.advanceRoll || 0, round: battle.round, phase: battle.phase, step: battle.playerStep };
+    state.ui._plan = null;
+    if (unit.side === 'SM') pruneTeleportTokens(battle);
     var rem = Math.max(0, maxTotal - unit.turn.movedInches);
     var label = mode === 'advance' ? 'Avance' : (mode === 'fallback' ? 'Repli' : 'Mouvement');
-    logEvent(battle, uName(unit) + ' : ' + label + ' de ' + routeDistance.toFixed(1) + '" (reste ' + rem.toFixed(1) + '").');
+    logEvent(battle, uName(unit) + ' : ' + label + ' de ' + routeDistance.toFixed(1) + '" (reste ' + rem.toFixed(1) + '")' + (plan.truncated ? ' — trajectoire tronquée au budget restant' : '') + '.');
     return { ok: true };
   }
 
@@ -2060,7 +2772,7 @@
   }
 
   function startMoralRolls(battle, side) {
-    var units = battle.units.filter(function (u) { return u.side === side && isAlive(u) && !isAttachedLeader(u); });
+    var units = battle.units.filter(function (u) { return u.side === side && isAlive(u) && !u.offTable && !isAttachedLeader(u); });
     var toTest = units.filter(needsBattleShock);
     if (toTest.length === 0) {
       logEvent(battle, 'Aucun test de moral nécessaire pour ' + (side === 'SM' ? 'Flame Bearers' : 'Tyranides') + '.');
@@ -2110,7 +2822,7 @@
     var isSynapse = (ds && ds.abilities || []).some(function (a) { return /^synapse$/i.test(String(a.name || '')); }) || hasKeyword(unit, 'Synapse');
     if (isSynapse) return true;
     return battle.units.some(function (other) {
-      if (!isAlive(other) || other.side !== unit.side || other.id === unit.id) return false;
+      if (!isAlive(other) || other.offTable || other.side !== unit.side || other.id === unit.id) return false;
       var ods = getDatasheet(other.datasheetId);
       var otherSyn = (ods && ods.abilities || []).some(function (a) { return /^synapse$/i.test(String(a.name || '')); }) || hasKeyword(other, 'Synapse');
       return otherSyn && unitEdgeInches(unit, other) <= 6;
@@ -2145,16 +2857,24 @@
   function startBattleFromDeploy() {
     var b = state.battle;
     if (!b) return;
-    // validate all SM in zone
+    // validate all SM in zone (les unités en réserve ne sont pas sur la table)
     var mission = getMission(b.missionId);
     var zone = mission.deployment.sm;
-    var bad = b.units.find(function (u) { return u.side === 'SM' && (u.pos.y < zone.yMin || u.pos.y > zone.yMax); });
+    var bad = b.units.find(function (u) { return u.side === 'SM' && !u.offTable && (u.pos.y < zone.yMin || u.pos.y > zone.yMax); });
     if (bad) { logEvent(b, 'Déploiement invalide: ' + uName(bad) + ' est hors de la zone sud.'); save(); render(); return; }
+    var rsvSM = reserveBudgetState(b, 'SM');
+    if (!rsvSM.ok) {
+      logEvent(b, 'Réserves Flame Bearers refusées : ' + rsvSM.reserved + ' pts pour une limite de ' + rsvSM.limit + ' pts (50 %).');
+      save(); render(); return;
+    }
     b.phase = 'start';
     b.round = 1;
     b.cp.SM = 1; b.cp.TYR = 1;
     beginSideTurn(b, 'SM');
     beginSideTurn(b, 'TYR');
+    var rsvTYR = reserveBudgetState(b, 'TYR');
+    logEvent(b, 'Réserves initiales — Flame Bearers : ' + rsvSM.reserved + ' / ' + rsvSM.limit + ' pts ; Tyranides (IA) : ' + rsvTYR.reserved + ' / ' + rsvTYR.limit + ' pts.');
+    logEvent(b, 'Rappel 11e : arrivée à partir du round 2 (Ingress à 6" d\'un bord, >8" d\'un ennemi ; Deep Strike n\'importe où) ; réserves initiales non arrivées détruites à la fin du round 3.');
     logEvent(b, 'Déploiement validé. Début de la bataille.');
     // start first turn
     var first = b.firstTurn || 'SM';
@@ -2244,6 +2964,8 @@
   function endRound(b) {
     runTyranidMoraleAuto(b);
     scoreObjectives(b);
+    // Round 3 : les réserves initiales non arrivées sont détruites (règle 11e).
+    enforceReserveDeadline(b);
   }
 
   function endTyranidTurn() {
@@ -2324,7 +3046,7 @@
   }
 
   function runTyranidMoraleAuto(battle) {
-    var units = battle.units.filter(function (u) { return u.side === 'TYR' && isAlive(u); });
+    var units = battle.units.filter(function (u) { return u.side === 'TYR' && isAlive(u) && !u.offTable; });
     units.forEach(function (u) {
       if (needsBattleShock(u)) {
         var syn = withinSynapse(battle, u);
@@ -2345,7 +3067,7 @@
 
   function nearestEnemy(battle, unit) {
     var best = null; var bestD = Infinity;
-    battle.units.forEach(function (other) { if (other.side === unit.side || !isAlive(other)) return; var d = distInches(unit, other); if (d < bestD) { bestD = d; best = other; } });
+    battle.units.forEach(function (other) { if (other.side === unit.side || !isAlive(other) || other.offTable) return; var d = distInches(unit, other); if (d < bestD) { bestD = d; best = other; } });
     return best ? { unit: best, dist: bestD } : null;
   }
   function nearestUncontrolledObjective(battle, unit) {
@@ -2383,7 +3105,7 @@
   function hiveWorld(battle) {
     var mission = getMission(battle.missionId);
     var learned = (state.campaign && state.campaign.hive && state.campaign.hive.learned) || null;
-    var units = (battle.units || []).filter(isAlive).map(function (u) {
+    var units = (battle.units || []).filter(function (u) { return isAlive(u) && !u.offTable; }).map(function (u) {
       var ds = getDatasheet(u.datasheetId);
       var kws = ((ds && ds.keywords) || []).map(function (k) { return String(k).toLowerCase(); });
       var pin = unitInches(u);
@@ -2404,7 +3126,7 @@
       function near(side) {
         var n = 0, nearest = Infinity;
         (battle.units || []).forEach(function (u) {
-          if (u.side !== side || !isAlive(u)) return;
+          if (u.side !== side || !isAlive(u) || u.offTable) return;
           var dd = distToPointInches(u, o);
           if (dd < nearest) nearest = dd;
           if (dd <= 6) n += modelsAlive(u);
@@ -2415,7 +3137,7 @@
       var pt = { x: o.x / 100 * TW(), y: o.y / 100 * TH() };
       var nearestTyr = null, nearestDist = Infinity;
       (battle.units || []).forEach(function (u) {
-        if (u.side !== 'TYR' || !isAlive(u)) return;
+        if (u.side !== 'TYR' || !isAlive(u) || u.offTable) return;
         var dd = distToPointInches(u, o);
         if (dd < nearestDist) { nearestDist = dd; nearestTyr = u; }
       });
@@ -2457,7 +3179,7 @@
     var ds = getDatasheet(unit.datasheetId);
     var from = unitInches(unit);
     var range = o.noShoot ? 0 : maxShootRange(unit);
-    var enemies = battle.units.filter(function (e) { return e.side !== unit.side && isAlive(e); }).map(function (e) {
+    var enemies = battle.units.filter(function (e) { return e.side !== unit.side && isAlive(e) && !e.offTable; }).map(function (e) {
       var p = unitInches(e);
       var dCenter = E.distPointsInches(from, p, tableOf());
       // Décision sur la même métrique que l'exécution : socle-à-socle (portée, charge 12").
@@ -2494,10 +3216,10 @@
       var planObj = planObjectives.find(function (po) { return po.id === obj.id; }) || null;
       return { id: obj.id, name: obj.name, x: obj.x / 100 * TW(), y: obj.y / 100 * TH(), holder: obj.holder, dist: distToPointInches(unit, obj), state: planObj ? planObj.state : null, value: planObj ? planObj.value : 5 };
     });
-    var allies = battle.units.filter(function (a) { return a.side === unit.side && a.id !== unit.id && isAlive(a); }).map(function (a) { var ap = unitInches(a); return { id: a.id, x: ap.x, y: ap.y }; });
+    var allies = battle.units.filter(function (a) { return a.side === unit.side && a.id !== unit.id && isAlive(a) && !a.offTable; }).map(function (a) { var ap = unitInches(a); return { id: a.id, x: ap.x, y: ap.y }; });
     var synapseAnchor = null;
     (battle.units || []).forEach(function (a) {
-      if (a.side !== unit.side || a.id === unit.id || !isAlive(a)) return;
+      if (a.side !== unit.side || a.id === unit.id || !isAlive(a) || a.offTable) return;
       var ads = getDatasheet(a.datasheetId);
       var akws = ((ads && ads.keywords) || []).map(function (k) { return String(k).toLowerCase(); });
       if (akws.indexOf('synapse') === -1) return;
@@ -2554,7 +3276,7 @@
     var ownModels = unitModelsAtPercent(unit, pos, tw, th);
     if (!ownModels.length) return false;
     return (battle.units || []).some(function (o) {
-      if (o.id === unit.id || !isAlive(o) || isAttachedLeader(o)) return false;
+      if (o.id === unit.id || !isAlive(o) || o.offTable || isAttachedLeader(o)) return false;
       if (otherFilter && !otherFilter(o)) return false;
       var otherModels = modelPositions(o, tw, th);
       return ownModels.some(function (a) { return otherModels.some(function (b) { return modelsOverlap(a, b); }); });
@@ -2570,7 +3292,7 @@
     var ownFp = unitFootprint(unit, tw, th);
     var ownR = Math.max(ownFp.halfW, ownFp.halfH);
     return (battle.units || []).filter(function (o) {
-      return o.id !== unit.id && isAlive(o) && !isAttachedLeader(o) && o.side === unit.side;
+      return o.id !== unit.id && isAlive(o) && !o.offTable && !isAttachedLeader(o) && o.side === unit.side;
     }).map(function (o) {
       var oFp = unitFootprint(o, tw, th);
       return { x: o.pos.x / 100 * tw, y: o.pos.y / 100 * th, r: ownR + Math.max(oFp.halfW, oFp.halfH) + MODEL_GAP_IN };
@@ -2584,7 +3306,7 @@
     // Modèles alliés mis en cache pour tout le segment (perf, comme safeStopT).
     var ctw = TW(), cth = TH();
     var cachedAllies = (battle.units || []).filter(function (o) {
-      return o.id !== unit.id && isAlive(o) && !isAttachedLeader(o) && o.side === unit.side;
+      return o.id !== unit.id && isAlive(o) && !o.offTable && !isAttachedLeader(o) && o.side === unit.side;
     }).map(function (o) { return { unit: o, models: modelPositions(o, ctw, cth) }; });
     function ok(t) {
       var p = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
@@ -2979,12 +3701,93 @@
     return false;
   }
 
+  /** Rapid Ingress : réserves SM éligibles pendant le mouvement tyranide. */
+  function rapidIngressCandidates(b) {
+    if (!b || Number(b.round) < E.RESERVE.minRound) return [];
+    return (b.units || []).filter(function (u) {
+      if (u.side !== 'SM' || !unitInReserve(u)) return false;
+      var minR = u.reserve.minRound !== undefined && u.reserve.minRound !== null ? Number(u.reserve.minRound) : E.RESERVE.minRound;
+      var explicitMax = Object.prototype.hasOwnProperty.call(u.reserve || {}, 'maxRound') ? u.reserve.maxRound : undefined;
+      var maxR = explicitMax === null ? Infinity : (explicitMax === undefined ? E.RESERVE.maxRound : Number(explicitMax));
+      return Number(b.round) >= minR && Number(b.round) <= maxR;
+    });
+  }
+
+  function skipRapidIngress() {
+    var b = state.battle;
+    if (!b) return;
+    b._tyrRapidIngressRound = b.round;
+    b._tyrAwaitRapid = false;
+    state.ui.reserveArrival = null;
+    logEvent(b, 'Rapid Ingress non utilisé — la phase tyranide continue.');
+    save();
+    continueTyranidPhase();
+  }
+
+  /**
+   * Arrivées de réserves tyranides décidées par l'IA : Deep Strike d'abord,
+   * arrivées étalées sur les rounds 2 et 3, tout le monde au round 3.
+   * La position vient toujours d'une validation `arrivalViolations` : l'IA ne
+   * peut jamais faire arriver une unité illégalement. Les raisons sont écrites
+   * dans le journal.
+   */
+  function tyranidReserveArrivals(b) {
+    var list = (b.units || []).filter(function (u) { return u.side === 'TYR' && unitInReserve(u); });
+    if (!list.length) return 0;
+    var arrivals = 0;
+    var voluntaryCap = Math.max(1, Math.ceil(list.length / 2));
+    list.forEach(function (u) {
+      var tr = reserveTraitsOf(u);
+      var minR = u.reserve.minRound !== undefined && u.reserve.minRound !== null ? Number(u.reserve.minRound) : tr.arrivalMinRound;
+      var explicitMax = Object.prototype.hasOwnProperty.call(u.reserve || {}, 'maxRound') ? u.reserve.maxRound : undefined;
+      var maxR = explicitMax === null ? Infinity : (explicitMax === undefined ? tr.arrivalMaxRound : Number(explicitMax));
+      if (Number(b.round) < minR) return;
+      var mandatory = maxR && Number(b.round) >= maxR;
+      var aerial = !!tr.aerialSeeding;
+      if (!mandatory) {
+        if (!aerial && Number(b.round) < E.RESERVE.minRound) return;
+        if (arrivals >= voluntaryCap) {
+          logEvent(b, 'Réserve tyranide : ' + uName(u) + ' patiente (arrivées étalées, round ' + b.round + ').');
+          return;
+        }
+        if (Number(b.round) === 2 && !tr.deepStrike && !aerial && list.length > 1) {
+          logEvent(b, 'Réserve tyranide : ' + uName(u) + ' attend le round 3 (pas de Deep Strike, arrivée en Ingress différée).');
+          return;
+        }
+      }
+      var mode = reserveArrivalMode(b, u);
+      var pos = suggestReserveArrival(b, u, mode);
+      if (!pos) {
+        logEvent(b, 'Réserve tyranide : aucune position d\'arrivée légale pour ' + uName(u) + ' (round ' + b.round + ') — reste hors table.');
+        return;
+      }
+      var res = placeReserveOnTable(b, u, pos, mode);
+      if (!res.ok) {
+        logEvent(b, 'Réserve tyranide : arrivée de ' + uName(u) + ' refusée (' + res.reasons.join(' ') + ').');
+        return;
+      }
+      arrivals += 1;
+      var nearestObj = null, objD = Infinity;
+      (b.objectives || []).forEach(function (o) {
+        var d = distToPointInches(u, o);
+        if (d < objD) { objD = d; nearestObj = o; }
+      });
+      var modeText = res.mode === 'deepstrike' ? 'Deep Strike' : (res.mode === 'teleport' ? 'Teleport Homer' : 'Ingress');
+      logEvent(b, 'Réserve tyranide : ' + uName(u) + ' arrive en ' + modeText + ' au round ' + b.round + (nearestObj ? ' — objectif le plus proche : ' + nearestObj.name + ' à ' + objD.toFixed(1) + '"' : '') + '.' + (mandatory ? ' (arrivée obligatoire)' : ''));
+    });
+    if (arrivals) pruneTeleportTokens(b);
+    return arrivals;
+  }
+
   function runTyranidPhase() {
     var b = state.battle;
     if (!b || b.phase !== 'tyranid' || b.pending) return;
     if (b.tyrPhaseResolvedRound === b.round) { logEvent(b, 'Phase Tyranide déjà simulée pour ce round.'); save(); render(); return; }
     b.tyrMoveTrails = [];
     b._tyrShootStarted = false;
+    b._tyrAwaitRapid = false;
+    // Réserves tyranides : l'IA décide qui arrive, où et quand (journalisé).
+    tyranidReserveArrivals(b);
     // Niveau 1 : plan collectif de la Ruche, calculé avant toute activation.
     if (AI.planHive) {
       b._tyrPlan = AI.planHive(hiveWorld(b));
@@ -2996,7 +3799,7 @@
   }
 
   function buildTyranidQueue(b) {
-    var tyrUnits = b.units.filter(function (u) { return u.side === 'TYR' && isAlive(u); }).map(function (u) { return u.id; });
+    var tyrUnits = b.units.filter(function (u) { return u.side === 'TYR' && isAlive(u) && !u.offTable; }).map(function (u) { return u.id; });
     // Ordre de mouvement tactique (dans la sous-phase Mouvement) :
     // assaut/infiltration d'abord, progression, artillerie, soutien, gardiens en dernier.
     var intentRank = { assault: 0, ambush: 0, objective: 1, 'hunt-major': 1, 'shoot-position': 2, 'support-synapse': 3, guard: 4, hold: 4 };
@@ -3030,7 +3833,7 @@
     });
     var nearestSyn = null, nearestSynD = Infinity;
     (battle.units || []).forEach(function (a) {
-      if (a.side !== unit.side || a.id === unit.id || !isAlive(a)) return;
+      if (a.side !== unit.side || a.id === unit.id || !isAlive(a) || a.offTable) return;
       var ads = getDatasheet(a.datasheetId);
       var akws = ((ads && ads.keywords) || []).map(function (k) { return String(k).toLowerCase(); });
       if (akws.indexOf('synapse') === -1) return;
@@ -3040,7 +3843,7 @@
     if (nearestSyn) addCand(unitInches(nearestSyn), 'ralliement synaptique');
     var nearestEnemy = null, nearestEnemyD = Infinity;
     (battle.units || []).forEach(function (e) {
-      if (e.side === unit.side || !isAlive(e)) return;
+      if (e.side === unit.side || !isAlive(e) || e.offTable) return;
       var dd2 = distInches(unit, e);
       if (dd2 < nearestEnemyD) { nearestEnemyD = dd2; nearestEnemy = e; }
     });
@@ -3080,21 +3883,74 @@
     logEvent(battle, uName(unit) + ' : aucune action de mouvement possible (aucune destination légale atteignable), reste en place. [anti-immobilisme]');
   }
 
+  /**
+   * Fin de phase de Combat tyranide : une unité dont la fiche autorise un retour
+   * en réserves à ce moment (Subterranean Hunter) peut le faire. Décision de
+   * l'IA, journalisée, jamais hors aptitude.
+   */
+  function tyranidReposition(b) {
+    var moved = 0;
+    (b.units || []).forEach(function (u) {
+      if (u.side !== 'TYR' || u.offTable || !isAlive(u)) return;
+      var tr = reserveTraitsOf(u);
+      if (!tr.reposition || tr.repositionPhase !== 'fight') return;
+      if (Number(u.repositionRound) === Number(b.round)) return;
+      if (E.isEngaged(u, b)) return;
+      // Inutile de partir si des objectifs sont tenables sans elle ? L'IA garde
+      // l'unité mobile en réserve pour menacer un objectif au round suivant.
+      var r = sendUnitToReserve(b, u, {});
+      if (!r.ok) return;
+      u.repositionRound = b.round;
+      moved += 1;
+      logEvent(b, 'IA tyranide : ' + uName(u) + ' retourne en réserves (aptitude de fiche) pour frapper ailleurs au round suivant.');
+    });
+    return moved;
+  }
+
   function continueTyranidPhase() {
     var b = state.battle;
     if (!b) return;
     var q = b._tyrQueue || [];
+    // Rapid Ingress : si aucune tâche de tir ne sera atteinte, proposer quand même
+    // la fenêtre avant la résolution du reste de la phase (approx. fin mouvement adverse).
+    if (!b._tyrAwaitRapid && b._tyrRapidIngressRound !== b.round && !state.ui.reserveArrival) {
+      var rapids0 = rapidIngressCandidates(b);
+      var hasShootTask = q.some(function (t) { return t && t.phase === 'shoot'; });
+      if (rapids0.length && !hasShootTask) {
+        b._tyrQueue = q;
+        b._tyrAwaitRapid = true;
+        logEvent(b, 'Rapid Ingress : vous pouvez faire arriver une réserve (round ' + b.round + ') avant la phase tyranide, ou continuer.');
+        save(); render(); return;
+      }
+    }
     while (q.length > 0) {
       var task = q.shift();
       var unit = b.units.find(function (u) { return u.id === task.unitId; });
       if (!unit || !isAlive(unit)) continue;
 
       if (task.phase === 'move') {
-        var dec = aiChooseAction(b, unit);
-        var posBeforeMove = { x: unit.pos.x, y: unit.pos.y };
-        aiMoveUnit(b, unit, dec);
-        tyrAntiImmobilism(b, unit, dec, posBeforeMove);
+        if (unit.turn && unit.turn.action === 'ingress') {
+          // L'ingress remplace le mouvement de la phase : pas de second déplacement.
+          logEvent(b, uName(unit) + ' : arrivée depuis les réserves, aucun mouvement supplémentaire.');
+        } else {
+          var dec = aiChooseAction(b, unit);
+          var posBeforeMove = { x: unit.pos.x, y: unit.pos.y };
+          aiMoveUnit(b, unit, dec);
+          tyrAntiImmobilism(b, unit, dec, posBeforeMove);
+          // Un ennemi qui termine un mouvement à 1" ou moins retire un token Teleport Homer.
+          pruneTeleportTokens(b);
+        }
       } else if (task.phase === 'shoot') {
+        // Rapid Ingress : une seule fenêtre par round, avant la phase de Tir tyranide.
+        var rapids = rapidIngressCandidates(b);
+        if (rapids.length && b._tyrRapidIngressRound !== b.round && !state.ui.reserveArrival) {
+          q.unshift(task);
+          b._tyrQueue = q;
+          b._tyrAwaitRapid = true;
+          logEvent(b, 'Rapid Ingress : vous pouvez faire arriver une réserve (round ' + b.round + ') avant les tirs tyranides, ou continuer la phase.');
+          save(); render(); return;
+        }
+        b._tyrAwaitRapid = false;
         // trails remain visible during/after tyr move; they are cleared when player moves to shooting step
         var pendingSave = aiShootUnit(b, unit);
         if (pendingSave) { b._tyrQueue = q; save(); render(); return; }
@@ -3106,6 +3962,8 @@
       }
     }
     b._tyrQueue = null;
+    // Fin de la phase de Combat : repositionnements tyranides autorisés par les fiches.
+    tyranidReposition(b);
     b.tyrPhaseResolvedRound = b.round;
     logEvent(b, '--- Phase Tyranide terminée ---');
     save(); render();
@@ -3159,7 +4017,7 @@
       var r = weaponRange(w);
       if (r <= 0) return [];
       return battle.units.filter(function (other) {
-        if (other.side === unit.side || !isAlive(other) || isAttachedLeader(other)) return false;
+        if (other.side === unit.side || !isAlive(other) || other.offTable || isAttachedLeader(other)) return false;
         var p = unitInches(other);
         if (unitEdgeInches(unit, other) > r) return false;
         if (E.isEngaged(other, battle)) return false; // cible non engagée (11e)
@@ -3744,6 +4602,11 @@
       var budget = parseInt(budgetSelNode ? budgetSelNode.value : (state.ui.budget || missionBudget), 10) || state.ui.budget || missionBudget;
       state.ui.budget = budget;
       if (smPts > budget) { err.textContent = 'Liste Flame Bearers à ' + smPts + ' pts, budget dépassé (' + budget + ' pts).'; return; }
+      var rsvInfo = (window.__ffhmReserveInfo && window.__ffhmReserveInfo.SM) ? window.__ffhmReserveInfo.SM() : null;
+      if (rsvInfo && rsvInfo.over) {
+        err.textContent = 'Réserves initiales : ' + rsvInfo.reserved + ' pts pour une limite de ' + rsvInfo.limit + ' pts (50 % de l\'armée). Réduisez la réserve.';
+        return;
+      }
       var smDetIds = (window.__ffhmDets && window.__ffhmDets.SM) ? window.__ffhmDets.SM() : [];
       // Tyranides : pas de détachement sélectionné par le joueur (IA autonome).
       var armyRuleErrors = [];
@@ -4084,6 +4947,8 @@
     box.appendChild(el('div', { className: 'field-label', text: side === 'SM' ? 'Unités (budget de points)' : 'Unités Tyranides' }));
     var filter = el('input', { type: 'text', className: 'input', placeholder: 'Filtrer par nom…' });
     box.appendChild(filter);
+    var reserveGauge = el('div', { className: 'small muted reserve-gauge', text: '' });
+    box.appendChild(reserveGauge);
     var list = el('div', {});
     box.appendChild(list);
     // SM : Space Marines + seul Knight Errant (Imperial Knights) ; aucun autre Imperial Knights.
@@ -4123,6 +4988,9 @@
         while(sel[k].length < cnt) sel[k].push('');
         if(sel[k].length > cnt) sel[k].length = cnt;
       });
+      if (!Array.isArray(sel.reserveFlags)) sel.reserveFlags = [];
+      while (sel.reserveFlags.length < cnt) sel.reserveFlags.push(false);
+      if (sel.reserveFlags.length > cnt) sel.reserveFlags.length = cnt;
     }
     function parseAttachKey(key){
       if(!key) return null;
@@ -4143,7 +5011,7 @@
       sel.leaderAttachedTo = first ? first.datasheetId : '';
     }
     function getSel(id){
-      if(!selected[id]) selected[id]={on:false,count:1,costIndex:0,enhancementId:'',leaderAttachedTo:'',customNames:[],enhancementIds:[],attachList:[],optionNotes:''};
+      if(!selected[id]) selected[id]={on:false,count:1,costIndex:0,enhancementId:'',leaderAttachedTo:'',customNames:[],enhancementIds:[],attachList:[],reserveFlags:[],optionNotes:''};
       var sel=selected[id];
       if(sel.leaderAttachedTo === undefined) sel.leaderAttachedTo='';
       if(!Array.isArray(sel.customNames)) sel.customNames = sel.customName ? [String(sel.customName)] : [];
@@ -4213,6 +5081,32 @@
         s.enhancementIds = (s.enhancementIds || []).map(function (eid) { return eid && allowedEnh.indexOf(String(eid)) !== -1 ? eid : ''; });
         syncLegacy(s);
       });
+      // Jauge permanente des réserves : total d'armée, points réservés, plafond 50 %.
+      var gaugeTotal = 0, gaugeReserved = 0;
+      Object.keys(selected).forEach(function (gid) {
+        var gs = selected[gid];
+        if (!gs || !gs.on) return;
+        var gds = getDatasheet(gid);
+        if (!gds) return;
+        var gcost = costFor(gds, { costIndex: gs.costIndex || 0 });
+        var gcount = clampCountForId(gid, gs.count || 1);
+        for (var gi = 0; gi < gcount; gi += 1) {
+          var gp = (Number(gcost.cost) || 0) + enhancementCostFor(side, gs, (gs.enhancementIds || [])[gi] || '');
+          gaugeTotal += gp;
+          if (side === 'SM' && gs.reserveFlags && gs.reserveFlags[gi]) gaugeReserved += gp;
+        }
+      });
+      var gaugeLimit = E.reserveBudgetFor(gaugeTotal);
+      var gaugeOver = gaugeReserved > gaugeLimit + 0.0001;
+      if (side === 'SM') {
+        reserveGauge.textContent = 'Réserves : ' + gaugeReserved + ' / ' + gaugeLimit + ' pts max (50 % de ' + gaugeTotal + ' pts)' + (gaugeOver ? ' — dépassement : réduisez la réserve.' : ' — restant ' + Math.max(0, gaugeLimit - gaugeReserved) + ' pts');
+      } else {
+        reserveGauge.textContent = 'Réserves tyranides : décidées par l\'IA (plafond 50 % de ' + gaugeTotal + ' pts).';
+      }
+      reserveGauge.className = 'small ' + (gaugeOver ? 'error' : 'muted') + ' reserve-gauge';
+      window.__ffhmReserveInfo = window.__ffhmReserveInfo || {};
+      window.__ffhmReserveInfo[side] = function () { return { total: gaugeTotal, reserved: gaugeReserved, limit: gaugeLimit, over: gaugeOver }; };
+
       var q = String(filter.value || '').toLowerCase().trim();
       var shown = sheets.filter(function (ds) { return !q || String(ds.name || '').toLowerCase().includes(q); });
 
@@ -4291,6 +5185,26 @@
               nameInput.addEventListener('change', function () { sel.customNames[i] = nameInput.value; });
               nameWrap.appendChild(nameInput);
               instBox.appendChild(nameWrap);
+              // Réserves initiales (SM uniquement : l'IA tyranide décide seule).
+              if (side === 'SM') {
+                var trInst = E.reserveTraits(ds);
+                var reserveRow = el('label', { className: 'choice small reserve-choice' });
+                var reserveCb = el('input', { type: 'checkbox' });
+                reserveCb.checked = !!sel.reserveFlags[i];
+                reserveCb.disabled = !!trInst.fortification;
+                reserveCb.addEventListener('change', function () {
+                  sel.reserveFlags[i] = !!reserveCb.checked;
+                  renderList();
+                  if (window.refreshSetupPoints) window.refreshSetupPoints();
+                });
+                reserveRow.appendChild(reserveCb);
+                var reserveLabel = 'Réserve';
+                if (trInst.fortification) reserveLabel += ' (fortification interdite)';
+                else if (trInst.deepStrike) reserveLabel += ' — Deep Strike';
+                else if (trInst.reposition) reserveLabel += ' — repositionnable';
+                reserveRow.appendChild(el('span', { className: 'label', text: reserveLabel }));
+                instBox.appendChild(reserveRow);
+              }
               if (attachRole && allowedBodies.length) {
                 var bodyKeys = [];
                 allowedBodies.forEach(function (bodyId) {
@@ -4448,7 +5362,8 @@
               customName: String(s.customNames[i] || '').trim(),
               costIndex: Number(s.costIndex) || 0,
               enhancementId: String(s.enhancementIds[i] || ''),
-              leaderAttachedTo: parseAttachKey(s.attachList[i])
+              leaderAttachedTo: parseAttachKey(s.attachList[i]),
+              reserve: !!(s.reserveFlags && s.reserveFlags[i])
             });
           }
         });
@@ -4498,6 +5413,24 @@
         if (n > 0) { u.modelCount = n; u.modelsStart = n; var baseW = (ds.models && ds.models[0] && ds.models[0].W) ? Number(ds.models[0].W) : (u.woundsPerModel - (u.woundsBonus || 0)); u.woundsPerModel = baseW + (u.woundsBonus || 0); u.woundsRemaining = n * u.woundsPerModel; }
       }
       u.pointsCost = Number(c.cost) || u.pointsCost || 0;
+      // Réserves initiales choisies au builder (instance marquée « Réserve »).
+      if (side === 'SM' && spec && spec.reserve) {
+        var trR = reserveTraitsOf(u);
+        u.offTable = true;
+        u.reserve = {
+          kind: 'initial',
+          deepStrike: !!trR.deepStrike,
+          teleport: !!trR.teleportHomer,
+          source: trR.deepStrike ? abilitySourceName(u, /deep strike/i) : 'Réserves stratégiques',
+          sinceRound: 0,
+          origin: { x: u.pos.x, y: u.pos.y },
+          minRound: trR.arrivalMinRound,
+          maxRound: trR.arrivalMaxRound,
+          countsAgainstLimit: trR.countsAgainstLimit !== false,
+          arrivedRound: null
+        };
+        logEvent(battle, uName(u) + ' démarre en réserve (' + (trR.deepStrike ? 'Deep Strike' : 'réserves stratégiques') + ').');
+      }
       if (Array.isArray(sel.selectedWeaponIds)) u.selectedWeaponIds = sel.selectedWeaponIds.slice();
       // nom personnalisé par instance (builder) ; sinon suffixe d'exemplaire si doublons
       var customName = spec ? String(spec.customName || '').trim() : (Array.isArray(sel.customNames) ? String(sel.customNames[occurrence] || '').trim() : '');
@@ -4537,6 +5470,30 @@
           });
         });
       }
+    });
+    // Personnage attaché + garde du corps = une seule unité sur la table :
+    // si l'un est en réserve, l'autre l'est aussi (même fenêtre d'arrivée).
+    (battle.units || []).forEach(function (leader) {
+      if (leader.side !== side || !isAttachedLeader(leader)) return;
+      var bodyguard = bodyguardOf(battle, leader);
+      if (!bodyguard) return;
+      if (!!leader.offTable === !!bodyguard.offTable) {
+        if (leader.offTable) {
+          var shared = Object.assign({}, bodyguard.reserve || leader.reserve || {});
+          leader.reserve = Object.assign({}, shared);
+          bodyguard.reserve = Object.assign({}, shared);
+        }
+        return;
+      }
+      var source = leader.offTable ? leader.reserve : bodyguard.reserve;
+      var base = Object.assign({}, source || {});
+      base.kind = base.kind || 'initial';
+      base.countsAgainstLimit = base.countsAgainstLimit !== false;
+      leader.offTable = true;
+      bodyguard.offTable = true;
+      leader.reserve = Object.assign({}, base);
+      bodyguard.reserve = Object.assign({}, base);
+      logEvent(battle, uName(bodyguard) + ' et ' + uName(leader) + ' forment une seule unité : les deux sont en réserve.');
     });
   }
   function unitHasWeaponSelected(u, w) {
@@ -4778,6 +5735,7 @@
     if (b.pending) main.appendChild(renderPendingPanel(b));
 
     main.appendChild(renderBoard(b));
+    main.appendChild(renderReservePanel(b));
     if (b.phase === 'deploy') main.appendChild(renderTerrainPanel(b));
     main.appendChild(renderUnits(b));
     main.appendChild(renderActions(b));
@@ -5002,9 +5960,59 @@
       board.appendChild(lbl);
     });
 
+    // Teleport Homer : tokens posés au déploiement (jamais de coordonnées hors table).
+    (b.reserveTokens || []).forEach(function (tk) {
+      var g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+      g.setAttribute('class', 'teleport-token');
+      var ring = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      ring.setAttribute('cx', tk.x / 100 * tw);
+      ring.setAttribute('cy', tk.y / 100 * th);
+      ring.setAttribute('r', E.RESERVE.teleportRange);
+      ring.setAttribute('class', 'teleport-token-range');
+      g.appendChild(ring);
+      var dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      dot.setAttribute('cx', tk.x / 100 * tw);
+      dot.setAttribute('cy', tk.y / 100 * th);
+      dot.setAttribute('r', 0.5);
+      dot.setAttribute('class', 'teleport-token-dot');
+      g.appendChild(dot);
+      var label = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      label.setAttribute('x', tk.x / 100 * tw + 0.7);
+      label.setAttribute('y', tk.y / 100 * th - 0.7);
+      label.setAttribute('class', 'teleport-token-label');
+      label.textContent = 'TH';
+      g.appendChild(label);
+      svg.appendChild(g);
+    });
+
+    // Aperçu d'arrivée de réserve : position proposée + raisons de refus.
+    if (state.ui.reserveArrival && state.ui.reserveArrival.pos) {
+      var rp = state.ui.reserveArrival.pos;
+      var rUnit = b.units.find(function (u) { return u.id === state.ui.reserveArrival.unitId; });
+      var rFacts = rUnit ? arrivalFactsFor(b, rUnit, rp, state.ui.reserveArrival.mode) : null;
+      var rOk = rFacts ? E.arrivalViolations(rFacts).length === 0 : false;
+      var preview = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+      preview.setAttribute('class', 'reserve-preview ' + (rOk ? 'ok' : 'bad'));
+      var pCircle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      pCircle.setAttribute('cx', rp.x / 100 * tw);
+      pCircle.setAttribute('cy', rp.y / 100 * th);
+      pCircle.setAttribute('r', rUnit ? Math.max(0.8, unitFootprint(rUnit, tw, th).halfW) : 1);
+      pCircle.setAttribute('class', 'reserve-preview-ring');
+      preview.appendChild(pCircle);
+      var pLabel = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      pLabel.setAttribute('x', rp.x / 100 * tw + 0.8);
+      pLabel.setAttribute('y', rp.y / 100 * th - 0.8);
+      pLabel.setAttribute('class', 'reserve-preview-label');
+      pLabel.textContent = (rOk ? 'Arrivée légale' : 'Arrivée refusée') + (rFacts && rFacts.mode === 'deepstrike' ? ' (Deep Strike)' : (rFacts && rFacts.mode === 'teleport' ? ' (Teleport Homer)' : ' (Ingress)'));
+      preview.appendChild(pLabel);
+      svg.appendChild(preview);
+    }
+
     // units
     b.units.forEach(function (u) {
       if (!isAlive(u)) return;
+      if (u.offTable) return; // en réserve : invisible sur la carte, listée dans le panneau Réserves
+
       if (isAttachedLeader(u)) return; // leader intégré au marqueur de la garde du corps
       var cls = 'marker marker-unit ' + (u.side === 'SM' ? 'marker-sm' : 'marker-tyr');
       var canDrag = ((b.phase === 'deploy' && u.side === 'SM') || (b.phase === 'player' && b.playerStep === 'move' && u.side === 'SM' && !u.turn.fellBack && !u.turn.charged && !b.pending && (function(){ var baseM=getMove(u); var modeNow=state.ui.moveMode||'move'; var maxT=baseM; if(modeNow==='advance'){ var adv=(u.turn&&(u.turn._advanceRoll||u.turn.advanceRoll))||0; if(!adv) return true; maxT=baseM+adv; } return (maxT - ((u.turn&&u.turn.movedInches)||0)) > 0.05; })()));
@@ -5148,15 +6156,18 @@
         var ocyIn = parseFloat(svgBase.getAttribute('data-cy')) || 0;
         svgBase.setAttribute('transform', 'translate(' + (dcxIn - ocxIn) + ' ' + (dcyIn - ocyIn) + ')');
       });
+      var planNow = state.ui._plan || null;
       var dx2 = (unit.pos.x - drag.startPos.x) / 100 * TW();
       var dy2 = (unit.pos.y - drag.startPos.y) / 100 * TH();
-      var distNow = Math.sqrt(dx2 * dx2 + dy2 * dy2);
+      var distNow = planNow && planNow.ok ? planNow.distance : Math.sqrt(dx2 * dx2 + dy2 * dy2);
       var baseM2 = getMove(unit);
       var modeNow2 = drag.mode || 'move';
       var maxTotal2 = baseM2;
       if (modeNow2 === 'advance') { var adv2 = (unit.turn && (unit.turn._advanceRoll || unit.turn.advanceRoll)) || 0; maxTotal2 = adv2 ? (baseM2 + adv2) : 0; }
-      var remaining2 = Math.max(0, maxTotal2 - ((unit.turn && unit.turn.movedInches) || 0));
-      var info = 'Déplacement: ' + distNow.toFixed(1) + '" | restant: ' + Math.max(0, remaining2 - distNow).toFixed(1) + '" / ' + maxTotal2.toFixed(1) + '"';
+      var remaining2 = planNow && isFinite(planNow.remaining) ? planNow.remaining : Math.max(0, maxTotal2 - ((unit.turn && unit.turn.movedInches) || 0));
+      var info;
+      if (planNow && !planNow.ok) info = 'Mouvement refusé : ' + planNow.error;
+      else info = 'Trajet: ' + distNow.toFixed(1) + '" | restant: ' + Math.max(0, remaining2 - distNow).toFixed(1) + '" / ' + maxTotal2.toFixed(1) + '"' + (planNow && planNow.truncated ? ' | tronqué au budget' : '') + (planNow && planNow.routed ? ' | détour terrain' : '');
       if (b2.phase === 'player' && modeNow2 === 'advance' && !(unit.turn && (unit.turn._advanceRoll || unit.turn.advanceRoll))) info = "Lancez le D6 d'avance avant de déplacer.";
       infoEl.textContent = info;
       var svgEl = boardEl.querySelector('svg.board-grid');
@@ -5407,6 +6418,7 @@
       var alive = isAlive(u);
       var maxW = (u.modelsStart || 0) * (u.woundsPerModel || 0);
       var flags = [];
+      if (u.offTable) flags.push(u.reserve && u.reserve.kind === 'repositioned' ? 'En réserve (repositionnée)' : 'En réserve');
       if (u.battleshocked) flags.push('Battleshock');
       if (E.isEngaged(u, b)) flags.push('Engagée');
       if (u.turn && u.turn.advanced) flags.push('A avancé');
@@ -5428,7 +6440,7 @@
       });
       var row = el('div', { className: 'unit-row ' + (alive ? '' : 'unit-dead') + (state.ui.selectedUnitId === u.id ? ' selected' : '') });
       row.appendChild(el('div', { className: 'unit-name', text: displayName }));
-      row.appendChild(el('div', { className: 'small muted', text: modelsAlive(u) + '/' + u.modelsStart + ' figs · ' + u.woundsRemaining + ' PV · (' + Math.round(u.pos.x) + ',' + Math.round(u.pos.y) + ')' + (flags.length ? ' · ' + flags.join(', ') : '') }));
+      row.appendChild(el('div', { className: 'small muted', text: modelsAlive(u) + '/' + u.modelsStart + ' figs · ' + u.woundsRemaining + ' PV · ' + (u.offTable ? 'hors table' : '(' + Math.round(u.pos.x) + ',' + Math.round(u.pos.y) + ')') + (flags.length ? ' · ' + flags.join(', ') : '') }));
       var actions = el('div', { className: 'row' });
       actions.appendChild(btn('Détails', { className: 'ghost small-btn', onClick: function () { state.ui.selectedUnitId = state.ui.selectedUnitId === u.id ? null : u.id; render(); } }));
       actions.appendChild(btn('Renommer', { className: 'ghost small-btn', onClick: function () { state.ui.renamingUnitId = state.ui.renamingUnitId === u.id ? null : u.id; render(); } }));
@@ -5548,7 +6560,7 @@
     });
     box.appendChild(modeRow);
 
-    var smUnits = b.units.filter(function (u) { return u.side === 'SM' && isAlive(u) && !isAttachedLeader(u); });
+    var smUnits = b.units.filter(function (u) { return u.side === 'SM' && isAlive(u) && !u.offTable && !isAttachedLeader(u); });
     var sel = el('select', { className: 'input' });
     smUnits.forEach(function (u) { sel.appendChild(el('option', { value: u.id, text: uName(u) + (u.turn._advanceRoll ? ' (avance D6=' + u.turn._advanceRoll + ')' : '') })); });
     if (state.ui.selectedUnitId) sel.value = state.ui.selectedUnitId;
@@ -5573,8 +6585,8 @@
   function renderShootPanel(b) {
     var box = el('div', { className: 'subcard' });
     box.appendChild(el('h3', { text: 'Tir (jets manuels: touche puis blessure)' }));
-    var smUnits = b.units.filter(function (u) { return u.side === 'SM' && isAlive(u) && !isAttachedLeader(u); });
-    var tyrUnits = b.units.filter(function (u) { return u.side === 'TYR' && isAlive(u) && !isAttachedLeader(u); });
+    var smUnits = b.units.filter(function (u) { return u.side === 'SM' && isAlive(u) && !u.offTable && !isAttachedLeader(u); });
+    var tyrUnits = b.units.filter(function (u) { return u.side === 'TYR' && isAlive(u) && !u.offTable && !isAttachedLeader(u); });
     if (!smUnits.length || !tyrUnits.length) { box.appendChild(el('p', { className: 'small muted', text: 'Aucune cible.' })); return box; }
     var atkSel = el('select', { className: 'input' });
     smUnits.forEach(function (u) { atkSel.appendChild(el('option', { value: u.id, text: uName(u) + (u.turn.shot ? ' (a tiré)' : '') })); });
@@ -5596,8 +6608,8 @@
   function renderChargePanel(b) {
     var box = el('div', { className: 'subcard' });
     box.appendChild(el('h3', { text: 'Charge (2D6 manuel)' }));
-    var smUnits = b.units.filter(function (u) { return u.side === 'SM' && isAlive(u) && !isAttachedLeader(u) && E.canCharge(u,b); });
-    var tyrUnits = b.units.filter(function (u) { return u.side === 'TYR' && isAlive(u) && !isAttachedLeader(u); });
+    var smUnits = b.units.filter(function (u) { return u.side === 'SM' && isAlive(u) && !u.offTable && !isAttachedLeader(u) && E.canCharge(u,b); });
+    var tyrUnits = b.units.filter(function (u) { return u.side === 'TYR' && isAlive(u) && !u.offTable && !isAttachedLeader(u); });
     if (!smUnits.length || !tyrUnits.length) { box.appendChild(el('p', { className: 'small muted', text: 'Aucune charge possible.' })); return box; }
     var atkSel = el('select', { className: 'input' }); smUnits.forEach(function (u) { atkSel.appendChild(el('option',{value:u.id,text:uName(u)})); });
     var tgtSel = el('select', { className: 'input' });
@@ -5612,7 +6624,7 @@
   function renderFightPanel(b) {
     var box = el('div', { className: 'subcard' });
     box.appendChild(el('h3', { text: 'Combat (jets manuels: touche puis blessure)' }));
-    var smUnits = b.units.filter(function (u) { return u.side === 'SM' && isAlive(u) && !isAttachedLeader(u) && E.canFight(u,b); });
+    var smUnits = b.units.filter(function (u) { return u.side === 'SM' && isAlive(u) && !u.offTable && !isAttachedLeader(u) && E.canFight(u,b); });
     if (!smUnits.length) { box.appendChild(el('p', { className: 'small muted', text: 'Aucune unité SM engagée à activer.' })); return box; }
     var atkSel = el('select', { className: 'input' }); smUnits.forEach(function (u) { atkSel.appendChild(el('option',{value:u.id,text:uName(u)})); });
     var wepSel = el('select', { className: 'input' });
