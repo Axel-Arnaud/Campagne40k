@@ -92,8 +92,8 @@ tools/build.mjs   — assemble index.html + CSP 3 hashes + PWA (sw.js, manifest,
 node tools\build.mjs            # rebuild index.html, sw.js, manifest, icônes (déterministe)
 node tools\refresh.mjs --selftest
 node tools\refresh.mjs           # régénère data/rules.json + rebind overrides (réseau)
-node tools\verify.mjs           # 112 checks (données, structure, CSP, offline, déterminisme)
-tools\run-dom-tests.cmd         # 31 tests jsdom (jsdom dans %TEMP%\opencode\node_modules)
+node tools\verify.mjs           # 113 checks (données, structure, CSP, offline, déterminisme)
+tools\run-dom-tests.cmd         # 32 tests jsdom (jsdom dans %TEMP%\opencode\node_modules)
 ```
 
 ## Fichiers générés

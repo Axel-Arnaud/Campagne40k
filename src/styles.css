@@ -247,8 +247,9 @@ p { margin: 8px 0; }
   .board { height: 340px; }
 }
 /* --- v0.4 additions --- */
+/* Builder pré-bataille : colonne unique permanente — d'abord les Flame Bearers (SM), puis les Tyranides en dessous.
+   Chaque sélecteur reste en pleine largeur, lisible même en petite fenêtre. */
 .builder-grid { display: grid; gap: 12px; grid-template-columns: 1fr; }
-@media (min-width: 900px) { .builder-grid { grid-template-columns: 1fr 1fr; } }
 .board { position: relative; width: 100%; height: auto; min-height: 280px; background: #121a12; border: 1px solid #3a4a3a; border-radius: 10px; overflow: hidden; touch-action: none; user-select: none; }
 .board-grid { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .grid-minor { stroke: rgba(120,160,120,0.12); stroke-width: 0.05; }

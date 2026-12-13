@@ -408,6 +408,22 @@ async function main() {
     dom.window.close();
   });
 
+  await test('builder stacks Flame Bearers above Tyranides in a single column', async () => {
+    const stylesCss = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
+    assert(stylesCss.includes('.builder-grid { display: grid; gap: 12px; grid-template-columns: 1fr; }'), 'builder grid is single-column in CSS');
+    assert(!stylesCss.includes('.builder-grid { grid-template-columns: 1fr 1fr; }'), 'no two-column builder rule remains');
+    const dom = new JSDOM(html, { runScripts: 'dangerously', resources: 'usable', url: 'http://localhost/' });
+    await new Promise((r) => setTimeout(r, 80));
+    const doc = dom.window.document;
+    clickByText(doc, 'Nouvelle bataille');
+    await new Promise((r) => setTimeout(r, 40));
+    const headings = Array.from(doc.querySelectorAll('h2')).map((h) => h.textContent);
+    const smIdx = headings.findIndex((t) => t.includes('Flame Bearers (SM'));
+    const tyrIdx = headings.findIndex((t) => t.includes('Ruche Tyranide (IA)'));
+    assert(smIdx !== -1 && tyrIdx !== -1 && smIdx < tyrIdx, 'SM card appears before Tyranide card: ' + headings.join(' | '));
+    dom.window.close();
+  });
+
   await test('picker count updates rename fields live on input without blur', async () => {
     const stylesCss = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
     assert(stylesCss.includes('.choice input[type="checkbox"]'), 'checkbox-only 20px rule in CSS');

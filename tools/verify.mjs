@@ -147,6 +147,7 @@ ${app}`;
       return (dec.kind === 'move-intent' || dec.kind === 'advance') && dec.intent && dec.intent.kind === 'ambush';
     } catch { return false; }
   })());
+  ok('builder stacks SM above Tyranides in a single column', styles.includes('.builder-grid { display: grid; gap: 12px; grid-template-columns: 1fr; }') && !styles.includes('.builder-grid { grid-template-columns: 1fr 1fr; }'));
   ok('overrides leaders include Leader and Support mappings', (() => {
     const byId = new Map((rules.datasheets || []).map((d) => [String(d.id), d]));
     const leaders = (overrides.leaders || []);

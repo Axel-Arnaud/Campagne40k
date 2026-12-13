@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b0f14">
 <meta name="color-scheme" content="dark">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; img-src 'self' data:; style-src 'sha256-rMBmdRweAJr4qRAW12TEj4AIP3TwDPXbw3QAeXFPXX0='; script-src 'self' 'sha256-67a2I18qNumkU72gnS3k9rEa3Qur3zXGL+atu6+irQ4=' 'sha256-oOXcCwDgbyTWNvt/hlMfIX8Hm1BxzzAyQTi2S3HAjSE='; worker-src 'self'; manifest-src 'self'; connect-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; img-src 'self' data:; style-src 'sha256-6soAZZsH8HhZG/ye9U3A1VSESjF2Ih8B7fD7ZqTtUpc='; script-src 'self' 'sha256-67a2I18qNumkU72gnS3k9rEa3Qur3zXGL+atu6+irQ4=' 'sha256-oOXcCwDgbyTWNvt/hlMfIX8Hm1BxzzAyQTi2S3HAjSE='; worker-src 'self'; manifest-src 'self'; connect-src 'self'">
 <title>FLAME BEARERS — HIVE MIND</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="apple-touch-icon" href="./icons/icon-192.png">
@@ -259,8 +259,9 @@ p { margin: 8px 0; }
   .board { height: 340px; }
 }
 /* --- v0.4 additions --- */
+/* Builder pré-bataille : colonne unique permanente — d'abord les Flame Bearers (SM), puis les Tyranides en dessous.
+   Chaque sélecteur reste en pleine largeur, lisible même en petite fenêtre. */
 .builder-grid { display: grid; gap: 12px; grid-template-columns: 1fr; }
-@media (min-width: 900px) { .builder-grid { grid-template-columns: 1fr 1fr; } }
 .board { position: relative; width: 100%; height: auto; min-height: 280px; background: #121a12; border: 1px solid #3a4a3a; border-radius: 10px; overflow: hidden; touch-action: none; user-select: none; }
 .board-grid { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .grid-minor { stroke: rgba(120,160,120,0.12); stroke-width: 0.05; }
