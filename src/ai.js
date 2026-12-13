@@ -299,8 +299,10 @@
   }
   /** Facteur de préférence de cible du profil (personnages, lourds, détenteurs d'objectif, apprentissage observé…). */
   function prefFactor(prof, e) {
-    if (!prof || !prof.prefs || !e) return 1;
-    var f = 1;
+    if (!e) return 1;
+    var learnedFactor = e.learned ? 1 + Math.min(0.4, Number(e.learned) * 0.08) : 1;
+    if (!prof || !prof.prefs) return learnedFactor;
+    var f = learnedFactor;
     var prefs = prof.prefs;
     if (e.isCharacter && prefs.character) f *= prefs.character;
     if (e.isSupport && prefs.support) f *= prefs.support;
@@ -309,7 +311,6 @@
     if (e.heavy && prefs.heavy) f *= prefs.heavy;
     if (e.objectiveHolder && prefs.holder) f *= prefs.holder;
     if (prefs.isolated && (e.isolated || (e.distToFriends || 0) > 9)) f *= prefs.isolated;
-    if (e.learned) f *= 1 + Math.min(0.4, Number(e.learned) * 0.08);
     return Math.min(2.4, Math.max(0.5, f));
   }
 
@@ -329,7 +330,7 @@
     var roundsTotal = Math.max(1, Number(w.roundsTotal) || 5);
     var round = Math.max(1, Number(w.round) || 1);
     var roundsLeft = Math.max(1, roundsTotal - round + 1);
-    var hasCommander = tyrUnits.some(function (u) { var p = PROFILES[u.profile]; return !!(p && p.commander); });
+    var hasSwarmlord = tyrUnits.some(function (u) { return u.profile === 'SWARMLORD'; });
     var objectives = (w.objectives || []).map(function (o) {
       var smNear = Math.max(0, Number(o.smNear) || 0);
       var tyrNear = Math.max(0, Number(o.tyrNear) || 0);
@@ -348,7 +349,9 @@
       else slots = smNear >= 6 ? 3 : 2;
       if (depth >= 3 && (state === 'contested' || state === 'sm')) slots += 1; // Ruche implacable : effort combiné supplémentaire
       if (depth === 0) slots = Math.min(slots, 1);
-      return { id: o.id, name: o.name, x: o.x, y: o.y, state: state, value: Math.round(value * 10) / 10, slots: slots, assigned: [], smNear: smNear, tyrNear: tyrNear };
+      // Abandon explicite : objectif tenu écrasé par une force très supérieure — mieux vaut réallouer ailleurs.
+      if (((state === 'tyr' && threatened) || state === 'contested') && smNear >= tyrNear * 2 + 4 && tyrNear <= 3) { state = 'abandoned'; slots = 0; value *= 0.2; }
+      return { id: o.id, name: o.name, x: o.x, y: o.y, state: state, value: Math.round(value * 10) / 10, slots: slots, assigned: [], smNear: smNear, tyrNear: tyrNear, threatened: threatened };
     });
     var objById = {};
     objectives.forEach(function (o) { objById[o.id] = o; });
@@ -359,16 +362,20 @@
       return Math.max(s.assault || 0, s.hold || 0, s.artillery || 0) * 0.9 + (s.infiltrate || 0) * 0.35;
     }
     var previous = (w.previous && typeof w.previous === 'object') ? w.previous : {};
+    var synapseUnits = tyrUnits.filter(function (u) { return u.isSynapse; });
     var pairs = [];
     tyrUnits.forEach(function (u) {
       var prof = PROFILES[u.profile] || PROFILES.SWARM;
       objectives.forEach(function (ob) {
         if (ob.slots <= 0) return;
         var d = dist(u, ob);
+        var suitPair = profSuit(prof);
         var score = suitability(prof, ob) * (2.2 - Math.min(2, d / 18)) + ob.value / 25 - d * 0.012;
+        // Synergie synaptique : un objectif à portée d'un organisme synaptique vaut plus pour ses protecteurs.
+        if ((suitPair.hold || 0) >= 1 && synapseUnits.some(function (su) { return dist(su, ob) <= 12; })) score += 0.2 * (suitPair.hold || 0);
         if (depth === 0 && d > 12) score -= 2.5;
-        if (depth >= 1 && previous[u.id] && previous[u.id].objectiveId === ob.id) score *= 1.3; // mémoire tactique
-        if (tyrUnits.some(function (x) { return x.profile === 'SWARMLORD'; })) score += 0.05; // coordination du Swarmlord uniquement
+        // Mémoire tactique validée : bonus seulement si l'objectif précédent existe encore et reste utile.
+        if (depth >= 1 && previous[u.id] && previous[u.id].objectiveId === ob.id && ob.state !== 'abandoned' && ob.state !== 'inaccessible') score *= 1.3;
         pairs.push({ unitId: u.id, objectiveId: ob.id, score: score, dist: d });
       });
     });
@@ -384,7 +391,13 @@
       var prof2 = PROFILES[u2.profile] || PROFILES.SWARM;
       var suit2 = profSuit(prof2);
       var intent = ob.state === 'tyr' ? 'guard' : ((suit2.infiltrate || 0) >= 1.8 ? 'ambush' : 'objective');
-      assignments[pr.unitId] = { intent: intent, objectiveId: ob.id, group: null, reason: 'Objectif ' + ob.name + ' (' + ob.state + ', valeur ' + ob.value + ')' };
+      assignments[pr.unitId] = {
+        intent: intent, objectiveId: ob.id, group: null,
+        reason: 'Objectif ' + ob.name + ' (' + ob.state + ', valeur ' + ob.value + ')',
+        createdRound: (previous[pr.unitId] && previous[pr.unitId].objectiveId === ob.id && previous[pr.unitId].createdRound) || round,
+        destinationLabel: 'objectif ' + ob.name,
+        abandonIf: 'objectif perdu, saturé, inaccessible ou menace supérieure'
+      };
       ob.assigned.push(pr.unitId);
     });
     function priorityEnemyFor(u, prof) {
@@ -396,6 +409,39 @@
       });
       return best;
     }
+    // Organisme synaptique menacé par une arme lourde ennemie à portée : désigner le protecteur le plus proche.
+    var threatenedSynapse = null;
+    tyrUnits.forEach(function (u) {
+      if (!u.isSynapse) return;
+      var danger = smUnits.some(function (e) { return Number(e.range) > 0 && e.heavy && dist(u, e) <= Number(e.range); });
+      if (danger && !threatenedSynapse) threatenedSynapse = u;
+    });
+    var protectorId = null, protectorDist = Infinity;
+    if (threatenedSynapse) {
+      // D'abord le plus proche NON assigné ; à défaut, réassigner le plus proche
+      // dont l'objectif assigné a un défenseur en surplus (ne jamais laisser le synapse sans garde).
+      var protectorCandidates = tyrUnits.filter(function (c) { return c.id !== threatenedSynapse.id && !c.isSynapse; })
+        .sort(function (a, b) { return dist(a, threatenedSynapse) - dist(b, threatenedSynapse); });
+      var freeProtector = protectorCandidates.find(function (c) { return !assignments[c.id]; });
+      if (freeProtector) protectorId = freeProtector.id;
+      else {
+        // Réassignation d'un défenseur en surplus : le PLUS ÉLOIGNÉ du synapse part protéger
+        // (le plus proche reste sur l'objectif).
+        var surplusCandidates = protectorCandidates.filter(function (c) {
+          var a = assignments[c.id];
+          if (!a || !a.objectiveId) return false;
+          var ob = objById[a.objectiveId];
+          return ob && ob.assigned.length > 1;
+        }).sort(function (a, b) { return dist(b, threatenedSynapse) - dist(a, threatenedSynapse); });
+        var surplusProtector = surplusCandidates.length ? surplusCandidates[0] : null;
+        if (surplusProtector) {
+          var prevObj = objById[assignments[surplusProtector.id].objectiveId];
+          if (prevObj) prevObj.assigned = prevObj.assigned.filter(function (x) { return x !== surplusProtector.id; });
+          delete assignments[surplusProtector.id];
+          protectorId = surplusProtector.id;
+        }
+      }
+    }
     tyrUnits.forEach(function (u) {
       if (assignments[u.id]) return;
       var prof = PROFILES[u.profile] || PROFILES.SWARM;
@@ -404,19 +450,59 @@
       tyrUnits.forEach(function (a) {
         if (a.id !== u.id && a.isSynapse && (!synapseAlly || dist(u, a) < dist(u, synapseAlly))) synapseAlly = a;
       });
-      if (prof.stayNearAllies || (s.support || 0) >= 1.8) {
-        assignments[u.id] = { intent: 'support-synapse', targetId: synapseAlly ? synapseAlly.id : null, group: null, reason: synapseAlly ? 'Ralliement synaptique' : 'Soutien du groupe' };
+      var memoryFields = { createdRound: round, abandonIf: 'cible détruite, destination inaccessible ou menace supérieure' };
+      if (u.id === protectorId && threatenedSynapse) {
+        assignments[u.id] = Object.assign({ intent: 'guard', targetId: threatenedSynapse.id, group: null, reason: 'Protéger ' + (threatenedSynapse.name || threatenedSynapse.id) + ' (synapse menacée)', destinationLabel: 'protéger ' + (threatenedSynapse.name || threatenedSynapse.id) }, memoryFields);
+      } else if (prof.stayNearAllies || (s.support || 0) >= 1.8) {
+        assignments[u.id] = Object.assign({ intent: 'support-synapse', targetId: synapseAlly ? synapseAlly.id : null, group: null, reason: synapseAlly ? 'Ralliement synaptique' : 'Soutien du groupe', destinationLabel: 'ralliement synaptique' }, memoryFields);
       } else if ((s.artillery || 0) >= 1.6) {
         var te = priorityEnemyFor(u, prof);
-        assignments[u.id] = { intent: 'shoot-position', targetId: te ? te.id : null, group: null, reason: te ? 'Position de tir contre ' + te.name : 'Recherche de ligne de vue' };
+        assignments[u.id] = Object.assign({ intent: 'shoot-position', targetId: te ? te.id : null, group: null, reason: te ? 'Position de tir contre ' + te.name : 'Recherche de ligne de vue', destinationLabel: te ? 'position de tir sur ' + te.name : 'recherche de ligne de vue' }, memoryFields);
       } else if ((s.infiltrate || 0) >= 1.8) {
         var ie = priorityEnemyFor(u, prof);
-        assignments[u.id] = { intent: 'ambush', targetId: ie ? ie.id : null, group: null, reason: ie ? 'Contournement vers ' + ie.name : 'Embuscade latérale' };
+        assignments[u.id] = Object.assign({ intent: 'ambush', targetId: ie ? ie.id : null, group: null, reason: ie ? 'Contournement vers ' + ie.name : 'Embuscade latérale', destinationLabel: ie ? 'contourner vers ' + ie.name : 'embuscade latérale' }, memoryFields);
       } else {
         var ae = priorityEnemyFor(u, prof);
-        assignments[u.id] = { intent: 'assault', targetId: ae ? ae.id : null, group: null, reason: ae ? 'Assaut sur ' + ae.name : 'Progression vers l\'ennemi' };
+        assignments[u.id] = Object.assign({ intent: 'assault', targetId: ae ? ae.id : null, group: null, reason: ae ? 'Assaut sur ' + ae.name : 'Progression vers l\'ennemi', destinationLabel: ae ? ae.name : 'ennemi le plus proche' }, memoryFields);
       }
     });
+    // Coordination du Swarmlord : concentrer une unité d'assaut de l'objectif le plus chargé
+    // sur l'objectif du commandant si un emplacement y est libre, et focaliser les assauts secondaires.
+    var swarmlordUnit = tyrUnits.find(function (u) { return u.profile === 'SWARMLORD'; }) || null;
+    if (swarmlordUnit && assignments[swarmlordUnit.id]) {
+      var swObjId = assignments[swarmlordUnit.id].objectiveId || null;
+      var swObj = swObjId ? objById[swObjId] : null;
+      if (swObj && swObj.assigned.length < swObj.slots) {
+        var donorObj = null, donorCount = 0;
+        objectives.forEach(function (o) { if (o.id !== swObjId && o.assigned.length > donorCount) { donorCount = o.assigned.length; donorObj = o; } });
+        if (donorObj) {
+          var candId = donorObj.assigned.find(function (uid) {
+            var uu = tyrUnits.find(function (x) { return x.id === uid; });
+            var pp = uu && PROFILES[uu.profile];
+            return pp && (profSuit(pp).assault || 0) >= 1.4 && uid !== swarmlordUnit.id;
+          });
+          if (candId) {
+            donorObj.assigned = donorObj.assigned.filter(function (x) { return x !== candId; });
+            swObj.assigned.push(candId);
+            assignments[candId].objectiveId = swObjId;
+            if (assignments[candId].intent === 'guard') assignments[candId].intent = 'objective';
+            assignments[candId].destinationLabel = 'objectif ' + swObj.name;
+            assignments[candId].reason = 'Coordination du Swarmlord : concentration sur ' + swObj.name;
+          }
+        }
+      }
+      var swTarget = assignments[swarmlordUnit.id].targetId || null;
+      if (!swTarget) {
+        var swEnemy = priorityEnemyFor(swarmlordUnit, PROFILES[swarmlordUnit.profile] || PROFILES.SWARM);
+        if (swEnemy) swTarget = swEnemy.id;
+      }
+      if (swTarget) {
+        tyrUnits.forEach(function (u) {
+          var aa = assignments[u.id];
+          if (aa && aa.intent === 'assault' && !aa.objectiveId) aa.targetId = swTarget;
+        });
+      }
+    }
     function groupOf(u) {
       var a = assignments[u.id];
       if (!a) return 'soutien';
@@ -436,7 +522,18 @@
       groupsMap[g].forEach(function (uid) { var oid = assignments[uid].objectiveId; if (oid) objCounts[oid] = (objCounts[oid] || 0) + 1; });
       var bestObj = null, bestN = 0;
       Object.keys(objCounts).forEach(function (oid) { if (objCounts[oid] > bestN) { bestN = objCounts[oid]; bestObj = oid; } });
-      return { id: g, unitIds: groupsMap[g], objectiveId: bestObj };
+      // Un commandant présent dans le groupe fixe l'objectif du groupe.
+      var commanderMember = groupsMap[g].find(function (uid) {
+        var uu = tyrUnits.find(function (x) { return x.id === uid; });
+        var pp = uu && PROFILES[uu.profile];
+        return pp && pp.commander && assignments[uid].objectiveId;
+      });
+      if (commanderMember) bestObj = assignments[commanderMember].objectiveId;
+      var targetCounts = {};
+      groupsMap[g].forEach(function (uid) { var tid = assignments[uid].targetId; if (tid) targetCounts[tid] = (targetCounts[tid] || 0) + 1; });
+      var bestTarget = null, bestTargetN = 0;
+      Object.keys(targetCounts).forEach(function (tid) { if (targetCounts[tid] > bestTargetN) { bestTargetN = targetCounts[tid]; bestTarget = tid; } });
+      return { id: g, unitIds: groupsMap[g], objectiveId: bestObj, targetId: bestTarget };
     });
     // Objectif secondaire de mission (optionnel, données missions) : tenir N objectifs.
     var secondary = w.secondaryObjective || null;
@@ -447,17 +544,17 @@
     if (objectives.some(function (o) { return o.state === 'contested' && o.assigned.length; })) planName = 'Contester les objectifs disputés';
     else if (objectives.some(function (o) { return o.state === 'sm' && o.assigned.length; })) planName = 'Prise rapide des objectifs';
     else if (objectives.some(function (o) { return o.state === 'tyr' && o.assigned.length; })) planName = 'Consolider les objectifs tenus';
-    if (hasCommander && depth >= 2) planName = 'Coordination du Swarmlord — ' + planName;
+    if (hasSwarmlord && depth >= 2) planName = 'Coordination du Swarmlord — ' + planName;
     var reserves = (w.reserves || []).map(function (r) {
       var best = null, bestScore = -Infinity;
       objectives.forEach(function (o) {
-        if (o.state === 'inaccessible') return;
+        if (o.state === 'inaccessible' || o.state === 'abandoned') return;
         var sc = o.value - o.tyrNear * 2;
         if (sc > bestScore) { bestScore = sc; best = o; }
       });
       return { datasheetId: r.datasheetId, profile: r.profile, round: r.round, objectiveId: best ? best.id : null };
     });
-    return { objectives: objectives, assignments: assignments, groups: groups, reserves: reserves, planName: planName, depth: depth, hasSwarmlord: hasCommander };
+    return { objectives: objectives, assignments: assignments, groups: groups, reserves: reserves, planName: planName, depth: depth, hasSwarmlord: hasSwarmlord };
   }
 
   /** Destinations tactiques candidates pour decide() (score de préférence, faisabilité vérifiée ensuite). */
@@ -475,13 +572,17 @@
     if (intent && intent.targetId && intent.intent !== 'support-synapse') {
       var ie = (w.enemies || []).find(function (e) { return e.id === intent.targetId; });
       if (ie) addDest(ie.x, ie.y, 'cible ' + (ie.name || 'prioritaire'), 1.7);
+      if (!ie && intent.intent === 'guard') {
+        var allyDest = (w.allies || []).find(function (a) { return a.id === intent.targetId; });
+        if (allyDest) addDest(allyDest.x, allyDest.y, 'protéger l\'organisme allié', 1.8);
+      }
     }
     if (intent && (intent.intent === 'support-synapse' || intent.intent === 'guard') && w.synapseAnchor) {
       addDest(w.synapseAnchor.x, w.synapseAnchor.y, 'ralliement synaptique', 1.7);
     }
     var bestObj = null, bestObjScore = -Infinity;
     objectives.forEach(function (o) {
-      if (o.state === 'inaccessible') return;
+      if (o.state === 'inaccessible' || o.state === 'abandoned') return;
       var sc = (o.value || 5) / (1 + dist(u, o) * 0.4);
       if (sc > bestObjScore) { bestObjScore = sc; bestObj = o; }
     });
@@ -523,6 +624,21 @@
       }
     }
     if (prof.stayNearAllies && w.synapseAnchor) addDest(w.synapseAnchor.x, w.synapseAnchor.y, 'cohésion synaptique', 1.1);
+    // Réévaluation défensive : un organisme prudent menacé par une arme lourde cherche à se soustraire.
+    var guardingHere = false;
+    if (intent && (intent.intent === 'guard' || intent.intent === 'objective') && intent.objectiveId) {
+      var guardObj = findObjective(intent.objectiveId);
+      if (guardObj && dist(u, guardObj) <= 3) guardingHere = true;
+    }
+    if (profRisk(prof) <= 0.4 && !guardingHere) {
+      var threatNear = (w.enemies || []).find(function (e) { return e.heavy && Number(e.range) > 0 && dist(u, e) <= Number(e.range); });
+      if (threatNear) {
+        var fleeDx = u.x - threatNear.x, fleeDy = u.y - threatNear.y;
+        var fleeLen = Math.hypot(fleeDx, fleeDy) || 1;
+        var fleeDist = Math.max(4, Number(w.move) || 6);
+        addDest(u.x + fleeDx / fleeLen * fleeDist, u.y + fleeDy / fleeLen * fleeDist, 'se soustraire à ' + (threatNear.name || 'la menace'), 1.8);
+      }
+    }
     return out;
   }
   function destDanger(w, dest) {
@@ -562,7 +678,9 @@
         var e = w.enemies[i];
         if (!e.hasLoS || !e.inRange) continue;
         var score = prof.shootWeight * (1 + (1 - Math.min(1, (e.wounds || 1) / 10))) * prefFactor(prof, e);
-        if (prof.prefer === 'threat') score *= (1 + (e.value || 1) / 10);
+        if (w.intent && w.intent.targetId === e.id) score *= 2.5; // concentration ordonnée par le plan
+        else if (w.groupTargetId && w.groupTargetId === e.id) score *= 1.6; // cible du groupe tactique
+        if (prof.prefer === 'threat') score *= (1 + Math.min(3, (e.value || 1) / 10));
         if (e.inCover) score *= 0.9;
         cands.push({ kind: 'shoot', targetId: e.id, score: score * diffMul, reason: 'Cible visible à portée (' + (e.dist !== undefined ? e.dist.toFixed(1) : '?') + '", valeur ' + (e.value || 0) + ').' });
       }
@@ -577,8 +695,10 @@
         var chance = chargeChance(d);
         var weakFactor = 1 + Math.max(0, 1 - Math.min(1, (ce.wounds || 4) / 12));
         var cscore = prof.aggression * (0.4 + 0.6 * chance) * weakFactor * synapseBonus * prefFactor(prof, ce);
+        if (w.intent && w.intent.targetId === ce.id) cscore *= 2.5;
+        else if (w.groupTargetId && w.groupTargetId === ce.id) cscore *= 1.6;
         if (prof.prefer === 'isolated' && (ce.distToFriends || 0) > 9) cscore *= 1.5;
-        if (prof.prefer === 'threat') cscore *= (1 + (ce.value || 1) / 8);
+        if (prof.prefer === 'threat') cscore *= (1 + Math.min(3, (ce.value || 1) / 8));
         if (prof.prefer === 'nearest') cscore *= 1.2;
         cands.push({
           kind: 'charge', targetId: ce.id, score: cscore * diffMul,
@@ -592,6 +712,7 @@
       var bestO = null;
       for (var k = 0; k < w.objectives.length; k += 1) {
         var o = w.objectives[k];
+        if (o.state === 'abandoned') continue; // objectif abandonné par le plan : ne pas y retourner par l'ancien chemin
         var held = o.holder === unitSide(w);
         var reachable = Number(o.dist) <= move;
         var oscore = prof.objectiveWeight * (held ? 0.35 : 1) * (1 + 1 / (1 + Number(o.dist) || 0));
@@ -609,11 +730,20 @@
 
     // Avancer vers l\'ennemi (agressif / mêlée) ou chercher la portée (unités de tir hors portée).
     var anyShootable = (w.enemies || []).some(function (e) { return e.hasLoS && e.inRange; });
+    var guardingObjective = false;
+    if (w.intent && (w.intent.intent === 'guard' || w.intent.intent === 'objective') && w.intent.objectiveId) {
+      var guardObjNow = (w.objectives || []).find(function (oo) { return oo.id === w.intent.objectiveId; });
+      if (guardObjNow) {
+        var guardDist = guardObjNow.dist !== undefined ? Number(guardObjNow.dist) : dist(w.unit, guardObjNow);
+        if (guardDist <= 3) guardingObjective = true;
+      }
+    }
     if (!chargeOnly && w.enemies.length && (prof.aggression > 0.6 || !anyShootable)) {
       var near = nearest(w.enemies, w.unit);
       if (near && near.dist > 2) {
         var advScore = prof.aggression * 0.9 * synapseBonus * (near.dist <= move ? 1.15 : 1);
         if (!anyShootable && prof.shootWeight >= 1) advScore += prof.shootWeight * 0.7; // entrer dans la portée de tir
+        if (guardingObjective) advScore *= 0.3; // tenir son poste plutôt que chasser
         cands.push({ kind: 'advance', targetId: near.item.id, score: advScore * diffMul, reason: 'Progression vers l\'ennemi le plus proche (' + near.dist.toFixed(1) + '").' });
       }
     }
@@ -624,6 +754,7 @@
       var destCands = destinationCandidates(w, prof);
       destCands.sort(function (a, b) { return b.score - a.score; });
       var testedDests = 0;
+      var bestDest = null;
       for (var di = 0; di < destCands.length && testedDests < 4; di += 1) {
         var dc = destCands[di];
         if (dist(w.unit, dc) < 1) continue;
@@ -641,14 +772,17 @@
         var routePoints = routed.length ? routed.concat([dc]) : [dc];
         routePoints.forEach(function (rp) { pathLen += dist(prevPoint, rp); prevPoint = rp; });
         if (pathLen > move + 6 && dist(w.unit, dc) > move) continue; // trop loin même avec une avance
+        // Comparer les destinations faisables par score AJUSTÉ du danger (pas le brut).
+        if (!bestDest || adjScore > bestDest.adjScore) bestDest = { dc: dc, adjScore: adjScore, danger: danger };
+      }
+      if (bestDest) {
         cands.push({
-          kind: 'move-intent', dest: { x: dc.x, y: dc.y }, destLabel: dc.label,
+          kind: 'move-intent', dest: { x: bestDest.dc.x, y: bestDest.dc.y }, destLabel: bestDest.dc.label,
           intent: w.intent ? (w.intent.intent || null) : null,
           group: w.intent ? (w.intent.group || null) : null,
-          score: adjScore * diffMul,
-          reason: 'Destination tactique : ' + dc.label + ' (score ' + adjScore.toFixed(2) + ', danger estimé ' + danger.toFixed(2) + ').'
+          score: bestDest.adjScore * diffMul,
+          reason: 'Destination tactique : ' + bestDest.dc.label + ' (score ' + bestDest.adjScore.toFixed(2) + ', danger estimé ' + bestDest.danger.toFixed(2) + ').'
         });
-        break; // seule la meilleure destination faisable est proposée
       }
     }
 

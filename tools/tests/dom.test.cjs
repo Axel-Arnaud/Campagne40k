@@ -281,6 +281,7 @@ async function main() {
     const th = (after.table && after.table.h) || 30;
     const logTextAll = (after.log || []).map((e) => e.text || '').join('\n');
     assert(logTextAll.includes('Plan de la Ruche'), 'hive plan logged at phase start');
+    assert(after._tyrIntents && Object.keys(after._tyrIntents).length >= 1, 'tactical intentions persisted in saved battle');
     assert(!/NaN/.test(logTextAll), 'no NaN in journal');
     (after.units || []).filter((u) => u.side === 'TYR' && posBefore[u.id]).forEach((u) => {
       const b0 = posBefore[u.id];
@@ -1213,6 +1214,117 @@ async function main() {
     const lictorDec = AI.decide(lictorWorld);
     assert(lictorDec.kind === 'move-intent' || lictorDec.kind === 'advance', 'lictor moves proactively out of range, got ' + lictorDec.kind);
     assert(lictorDec.intent && lictorDec.intent.kind === 'ambush', 'lictor decision carries its infiltration intent');
+    // Concentration ordonnée par le plan : la cible d'intention est priorisée au tir.
+    const focusWorld = {
+      unit: { id: 'tf1', x: 10, y: 10, side: 'TYR' }, profile: 'GUN', move: 6, maxRange: 24,
+      canShoot: true, canCharge: false, canAdvance: true, table: { w: 44, h: 30 }, terrain: [],
+      intent: { intent: 'shoot-position', targetId: 'designated', group: 'soutien' },
+      enemies: [
+        { id: 'designated', name: 'Cible designée', x: 30, y: 10, hasLoS: true, inRange: true, dist: 20, wounds: 10, value: 20, range: 24 },
+        { id: 'other', name: 'Autre cible', x: 16, y: 10, hasLoS: true, inRange: true, dist: 6, wounds: 4, value: 20, range: 12 }
+      ],
+      objectives: [], rand: () => 0.99, difficulty: 'normal'
+    };
+    assert(AI.decide(focusWorld).targetId === 'designated', 'intent target prioritized in shooting choice');
+    // Garde de poste : un Norn Emissary déjà sur son objectif ne court pas après l'ennemi.
+    const nornWorld = {
+      unit: { id: 'norn1', x: 22, y: 15, side: 'TYR' }, profile: 'NORN-EMISSARY', move: 8, maxRange: 12,
+      canShoot: false, canCharge: true, canAdvance: true, table: { w: 44, h: 30 }, terrain: [],
+      intent: { intent: 'guard', objectiveId: 'o1', group: 'défense' },
+      enemies: [{ id: 'sm1', name: 'Intercessors', x: 22, y: 27, hasLoS: true, inRange: false, dist: 12, wounds: 10, value: 80, range: 24 }],
+      objectives: [{ id: 'o1', name: 'Centre', x: 22, y: 15, holder: 'TYR', dist: 0, state: 'tyr', value: 20 }],
+      rand: () => 0.99, difficulty: 'normal'
+    };
+    assert(AI.decide(nornWorld).kind !== 'advance', 'norn emissary holds its assigned objective instead of chasing');
+    // Apprentissage observé appliqué aussi aux profils génériques.
+    function swarmLearnedWorld(learned) {
+      return {
+        unit: { id: 'u1', x: 0, y: 0, side: 'TYR' }, profile: 'SWARM', move: 6,
+        canShoot: true, canCharge: false, table: { w: 44, h: 30 }, terrain: [], maxRange: 18,
+        enemies: [{ id: 'e1', name: 'Cible', x: 10, y: 0, hasLoS: true, inRange: true, dist: 10, wounds: 5, value: 10, learned: learned }],
+        objectives: [], rand: () => 0.99, difficulty: 'normal'
+      };
+    }
+    const learned0 = AI.decide(swarmLearnedWorld(0)).candidates.find((c) => c.kind === 'shoot');
+    const learned5 = AI.decide(swarmLearnedWorld(5)).candidates.find((c) => c.kind === 'shoot');
+    assert(learned5 && learned0 && learned5.score > learned0.score, 'learned bonus applies to generic profiles too');
+    // Destination : le score ajusté du danger prime sur le score brut.
+    const dangerWorld = {
+      unit: { id: 'z1', x: 22, y: 15, side: 'TYR' }, profile: 'ZOANTHROPE', move: 6, maxRange: 24,
+      canShoot: false, canCharge: false, canAdvance: true, table: { w: 44, h: 30 }, terrain: [],
+      intent: { intent: 'objective', objectiveId: 'oe', group: 'assaut' },
+      enemies: [{ id: 'eh', name: 'Dreadnought', x: 38, y: 15, hasLoS: true, inRange: false, dist: 16, wounds: 12, value: 120, range: 12, isVehicle: true, heavy: true }],
+      objectives: [
+        { id: 'oe', name: 'Est dangeureux', x: 38, y: 15, holder: null, dist: 16, value: 25 },
+        { id: 'ow', name: 'Ouest sûr', x: 10, y: 15, holder: null, dist: 12, value: 25 }
+      ],
+      rand: () => 0.99, difficulty: 'normal'
+    };
+    const dangerDec = AI.decide(dangerWorld);
+    assert(dangerDec.kind === 'move-intent' && String(dangerDec.destLabel || '').includes('Ouest'), 'danger-adjusted destination beats raw-score dangerous destination, got ' + dangerDec.kind + ' ' + (dangerDec.destLabel || ''));
+    // Protection d'un organisme synaptique menacé + nettoyage des intentions d'une unité détruite.
+    const protectPlan = AI.planHive({
+      difficulty: 'normal', round: 1, roundsTotal: 5,
+      units: [
+        { id: 'nt1', side: 'TYR', profile: 'NEUROTYRANT', x: 20, y: 15, isSynapse: true, name: 'Neurotyrant' },
+        { id: 'tg1', side: 'TYR', profile: 'TERMAGANT', x: 18, y: 12, name: 'Termagants' },
+        { id: 'er1', side: 'SM', profile: 'SWARM', x: 28, y: 15, range: 24, heavy: true, value: 90, name: 'Eradicators' }
+      ],
+      objectives: []
+    });
+    assert(protectPlan.assignments.tg1 && protectPlan.assignments.tg1.intent === 'guard' && protectPlan.assignments.tg1.targetId === 'nt1', 'nearest gaunt assigned to protect threatened synapse: ' + JSON.stringify(protectPlan.assignments.tg1));
+    // Protecteur quand le plus proche est DÉJÀ assigné à un objectif : le suivant non assigné prend le relais.
+    const protectorPlan2 = AI.planHive({
+      difficulty: 'normal', round: 1, roundsTotal: 5,
+      units: [
+        { id: 'nt1', side: 'TYR', profile: 'NEUROTYRANT', x: 20, y: 15, isSynapse: true, name: 'Neurotyrant' },
+        { id: 'tg1', side: 'TYR', profile: 'TERMAGANT', x: 18, y: 12, name: 'Termagants proches' },
+        { id: 'tg2', side: 'TYR', profile: 'TERMAGANT', x: 24, y: 18, name: 'Termagants suivants' },
+        { id: 'er1', side: 'SM', profile: 'SWARM', x: 28, y: 15, range: 24, heavy: true, value: 90, name: 'Eradicators' }
+      ],
+      objectives: [{ id: 'o1', name: 'Relique', x: 18, y: 14, holder: null, smNear: 0, tyrNear: 0, smNearest: 15, accessible: true }]
+    });
+    assert(protectorPlan2.assignments.tg1 && protectorPlan2.assignments.tg1.objectiveId === 'o1', 'nearest gaunt keeps its objective assignment: ' + JSON.stringify(protectorPlan2.assignments.tg1));
+    assert(protectorPlan2.assignments.tg2 && protectorPlan2.assignments.tg2.intent === 'guard' && protectorPlan2.assignments.tg2.targetId === 'nt1', 'next free gaunt becomes synapse protector: ' + JSON.stringify(protectorPlan2.assignments.tg2));
+    // Objectif abandonné : plus aucun chemin de décision ne doit y envoyer l'unité.
+    const abandonedWorld = {
+      unit: { id: 'tg9', x: 22, y: 15, side: 'TYR' }, profile: 'TERMAGANT', move: 6, maxRange: 18,
+      canShoot: false, canCharge: false, canAdvance: true, table: { w: 44, h: 30 }, terrain: [],
+      enemies: [],
+      objectives: [{ id: 'o1', name: 'Centre perdu', x: 22, y: 15, holder: 'SM', dist: 0, state: 'abandoned', value: 4 }],
+      rand: () => 0.99, difficulty: 'normal'
+    };
+    assert(AI.decide(abandonedWorld).kind === 'hold', 'abandoned objective is never re-entered by legacy move-objective path');
+    const cleanPlan = AI.planHive({ difficulty: 'normal', round: 2, roundsTotal: 5, units: [{ id: 'tg1', side: 'TYR', profile: 'TERMAGANT', x: 18, y: 12 }], objectives: [], previous: protectPlan.assignments });
+    assert(!cleanPlan.assignments.nt1, 'destroyed unit intent cleaned at next plan');
+    // État abandonné : objectif tenu écrasé par une force très supérieure.
+    const abandonedPlan = AI.planHive({
+      difficulty: 'normal', round: 1, roundsTotal: 5,
+      units: [{ id: 'tg1', side: 'TYR', profile: 'TERMAGANT', x: 22, y: 15 }],
+      objectives: [{ id: 'o1', name: 'Centre', x: 22, y: 15, holder: 'TYR', smNear: 12, tyrNear: 1, smNearest: 4, accessible: true }]
+    });
+    assert(abandonedPlan.objectives[0].state === 'abandoned' && abandonedPlan.objectives[0].slots === 0, 'overwhelmed objective marked abandoned: ' + abandonedPlan.objectives[0].state);
+    // Coordination du Swarmlord : une unité d'assaut rejoint son objectif.
+    function swarmWorld(withSwarm) {
+      const units = [
+        { id: 'h1', side: 'TYR', profile: 'HORMAGAUNT', x: 10, y: 5 },
+        { id: 'h2', side: 'TYR', profile: 'HORMAGAUNT', x: 12, y: 5 }
+      ];
+      if (withSwarm) units.push({ id: 'sw1', side: 'TYR', profile: 'SWARMLORD', x: 20, y: 4 });
+      return {
+        difficulty: 'implacable', round: 1, roundsTotal: 5, units: units,
+        objectives: [
+          { id: 'o1', name: 'Centre', x: 22, y: 15, holder: null, smNear: 0, tyrNear: 0, smNearest: 9, accessible: true },
+          { id: 'o2', name: 'Flanc', x: 36, y: 15, holder: null, smNear: 0, tyrNear: 0, smNearest: 12, accessible: true }
+        ]
+      };
+    }
+    const planNoSw = AI.planHive(swarmWorld(false));
+    const planSw = AI.planHive(swarmWorld(true));
+    const swObj = planSw.assignments.sw1 && planSw.assignments.sw1.objectiveId;
+    const hormaOnSw = [planSw.assignments.h1, planSw.assignments.h2].filter((a) => a && a.objectiveId === swObj).length;
+    const hormaOnSwNoCoord = !swObj || [planNoSw.assignments.h1, planNoSw.assignments.h2].filter((a) => a && a.objectiveId === swObj).length === 0;
+    assert(swObj && hormaOnSw >= 1 && hormaOnSwNoCoord, 'swarmlord coordination concentrates an assault unit on its objective (sw=' + swObj + ', with=' + hormaOnSw + ')');
   });
 
   await test('campaign pool keeps distinct instances of the same datasheet', async () => {

@@ -2508,6 +2508,12 @@
       unit: { id: unit.id, x: from.x, y: from.y, side: unit.side, name: unit.name },
       profile: AI.profileFor(ds),
       intent: (battle._tyrPlan && battle._tyrPlan.assignments && battle._tyrPlan.assignments[unit.id]) || null,
+      groupTargetId: (() => {
+        var intentNow = battle._tyrPlan && battle._tyrPlan.assignments && battle._tyrPlan.assignments[unit.id];
+        if (!intentNow || !intentNow.group || !battle._tyrPlan.groups) return null;
+        var grp = battle._tyrPlan.groups.find(function (g) { return g.id === intentNow.group; });
+        return grp ? (grp.targetId || null) : null;
+      })(),
       planName: battle._tyrPlan ? battle._tyrPlan.planName : null,
       synapseAnchor: synapseAnchor,
       blockedPoints: unitBlockedPoints(unit, battle),
@@ -2575,13 +2581,21 @@
   function chargeSafeT(a, b, battle, unit, flying) {
     // Même discipline que safeStopT : échantillonnage + arrêt précoce au premier blocage
     // (pas de tunnelisation à travers un allié dont la position finale serait libre).
+    // Modèles alliés mis en cache pour tout le segment (perf, comme safeStopT).
+    var ctw = TW(), cth = TH();
+    var cachedAllies = (battle.units || []).filter(function (o) {
+      return o.id !== unit.id && isAlive(o) && !isAttachedLeader(o) && o.side === unit.side;
+    }).map(function (o) { return { unit: o, models: modelPositions(o, ctw, cth) }; });
     function ok(t) {
       var p = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
       if (flying && t < 1) return true; // survol : seule la fin compte
       if (!flying && T.movementBlocked(a, p, terrainOf(), { flying: false }).blocked) return false;
       var inside = T.insideTerrain(p, terrainOf());
       if (!flying && inside && (T.TYPES[inside.type] || {}).blocksMovement) return false;
-      return !unitOverlapsOther(unit, inchesToBoard(p.x, p.y), battle, function (o) { return o.side === unit.side; });
+      var own = unitModelsAtPercent(unit, inchesToBoard(p.x, p.y), ctw, cth);
+      return !cachedAllies.some(function (co) {
+        return own.some(function (m1) { return co.models.some(function (m2) { return modelsOverlap(m1, m2); }); });
+      });
     }
     var segLen = E.distPointsInches(a, b, tableOf());
     if (segLen <= 0.001) return 1;
@@ -2677,18 +2691,27 @@
     var cachedOthers = (battle.units || []).filter(function (o) {
       return o.id !== unit.id && isAlive(o) && !isAttachedLeader(o);
     }).map(function (o) { return { unit: o, models: modelPositions(o, tw, th) }; });
-    function overlapsAllyAt(pInches) {
+    function ownModelsAt(pInches) {
+      return unitModelsAtPercent(unit, inchesToBoard(pInches.x, pInches.y), tw, th);
+    }
+    function overlapsAllyModels(own) {
       if (unit.side !== 'TYR') return false;
-      var own = unitModelsAtPercent(unit, inchesToBoard(pInches.x, pInches.y), tw, th);
       return cachedOthers.some(function (co) {
         if (co.unit.side !== 'TYR') return false;
         return own.some(function (m1) { return co.models.some(function (m2) { return modelsOverlap(m1, m2); }); });
       });
     }
-    function enemyEngagementAt(p) {
+    function enemyEngagementEdgeAt(own) {
+      // Engagement mesuré socle-à-socle sur les modèles réels (pas centre-à-centre) :
+      // une grosse unité multi-modèles ne finit jamais en superposition d'un ennemi.
       return cachedOthers.some(function (co) {
         if (co.unit.side === unit.side) return false;
-        return E.distPointsInches(p, unitInches(co.unit), tableOf()) <= E.RULES.engagementHorizontal + 0.05;
+        return own.some(function (m1) {
+          return co.models.some(function (m2) {
+            var dx = m1.cx - m2.cx, dy = m1.cy - m2.cy;
+            return Math.sqrt(dx * dx + dy * dy) - m1.r - m2.r <= E.RULES.engagementHorizontal + 0.05;
+          });
+        });
       });
     }
     function pointOk(p, finalPosition) {
@@ -2698,7 +2721,8 @@
         if (T.movementBlocked(a, p, terrainOf(), { flying: false }).blocked) return false;
       }
       if (flying && !finalPosition) return true; // survol libre en cours de route
-      return !overlapsAllyAt(p) && !enemyEngagementAt(p);
+      var own = ownModelsAt(p);
+      return !overlapsAllyModels(own) && !enemyEngagementEdgeAt(own);
     }
     function pointAt(t) { return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }; }
     if (flying && pointOk(b, true)) return 1;
@@ -2712,7 +2736,10 @@
         lastGood = t;
       } else {
         if (s === 1) { startBlocked = true; continue; }
-        return lastGood; // arrêt précoce avant le premier blocage (pas de tunnel)
+        // Arrêt précoce avant le premier blocage ; en vol, l'échantillon d'arrêt doit lui-même
+        // être une position finale légale (reculer par pas jusqu'au premier point pleinement légal).
+        while (lastGood > 0 && flying && !pointOk(pointAt(lastGood), true)) lastGood = Math.max(0, lastGood - 1 / steps);
+        return lastGood;
       }
     }
     return startBlocked ? 0 : 1;
@@ -2752,7 +2779,7 @@
 
     var from = unitInches(unit);
     var flying = unitIsFlying(unit);
-    var budget = getMove(unit);
+    var budget = Math.max(0, getMove(unit) - (allowReentry ? (Number(unit.turn.movedInches) || 0) : 0));
     var advance = false;
     var advanceRoll = 0;
     var direct = E.distPointsInches(from, dest, tableOf());
@@ -2826,6 +2853,35 @@
           if (sideWalk.used > used) { cur = sideWalk.end; used = sideWalk.used; }
         }
       }
+    }
+
+    if (flying && used > 0.05) {
+      // Arrêt en fin de budget en vol : l'échantillon commité n'a pas été validé comme position finale.
+      var flyStepGuard = 0;
+      function flyFinalLegal(pt) {
+        var pctPos = inchesToBoard(pt.x, pt.y);
+        if (unit.side === 'TYR' && unitOverlapsOther(unit, pctPos, battle, function (o) { return o.side === 'TYR'; })) return false;
+        var ownModelsFly = unitModelsAtPercent(unit, pctPos, TW(), TH());
+        return !(battle.units || []).some(function (oe) {
+          if (oe.id === unit.id || oe.side === unit.side || !isAlive(oe) || isAttachedLeader(oe)) return false;
+          var enemyModelsFly = modelPositions(oe, TW(), TH());
+          return ownModelsFly.some(function (m1) {
+            return enemyModelsFly.some(function (m2) {
+              var dxf = m1.cx - m2.cx, dyf = m1.cy - m2.cy;
+              return Math.sqrt(dxf * dxf + dyf * dyf) - m1.r - m2.r <= E.RULES.engagementHorizontal + 0.05;
+            });
+          });
+        });
+      }
+      while (!flyFinalLegal(cur) && flyStepGuard < 24) {
+        var distFromStart = E.distPointsInches(from, cur, tableOf());
+        if (distFromStart < 0.05) { used = 0; break; }
+        var shrinkRatio = Math.max(0, (distFromStart - 0.25) / distFromStart);
+        cur = { x: from.x + (cur.x - from.x) * shrinkRatio, y: from.y + (cur.y - from.y) * shrinkRatio };
+        used *= shrinkRatio;
+        flyStepGuard += 1;
+      }
+      if (!flyFinalLegal(cur)) used = 0;
     }
 
     var movedTotal = used; // distance parcourue le long des waypoints, pas distance nette
@@ -2967,7 +3023,11 @@
       var o1 = (battle.objectives || []).find(function (o) { return o.id === intent.objectiveId; });
       if (o1) addCand({ x: o1.x / 100 * TW(), y: o1.y / 100 * TH() }, 'objectif ' + o1.name);
     }
-    (battle.objectives || []).forEach(function (o) { addCand({ x: o.x / 100 * TW(), y: o.y / 100 * TH() }, 'objectif ' + o.name); });
+    (battle.objectives || []).forEach(function (o) {
+      var planObjNow = plan && Array.isArray(plan.objectives) ? plan.objectives.find(function (po) { return po.id === o.id; }) : null;
+      if (planObjNow && planObjNow.state === 'abandoned') return;
+      addCand({ x: o.x / 100 * TW(), y: o.y / 100 * TH() }, 'objectif ' + o.name);
+    });
     var nearestSyn = null, nearestSynD = Infinity;
     (battle.units || []).forEach(function (a) {
       if (a.side !== unit.side || a.id === unit.id || !isAlive(a)) return;
@@ -2988,10 +3048,11 @@
     var fromPt = unitInches(unit);
     var budget = remainingMoveOf(unit);
     var flying = unitIsFlying(unit);
+    var fallbackBlockedPoints = unitBlockedPoints(unit, battle);
     for (var ci = 0; ci < candidates.length; ci += 1) {
       var cand = candidates[ci];
       if (E.distPointsInches(fromPt, cand, tableOf()) < 1) continue;
-      var routed = AI.pathToward(fromPt, cand, tableOf(), terrainOf(), { flying: flying, blockedPoints: unitBlockedPoints(unit, battle) });
+      var routed = AI.pathToward(fromPt, cand, tableOf(), terrainOf(), { flying: flying, blockedPoints: fallbackBlockedPoints });
       var pathLen = 0, prevPt = fromPt;
       var pts = routed.length ? routed.concat([cand]) : [cand];
       pts.forEach(function (rp) { pathLen += E.distPointsInches(prevPt, rp, tableOf()); prevPt = rp; });
@@ -3075,6 +3136,13 @@
       var learnedKills = 0;
       if (state.campaign && state.campaign.hive && state.campaign.hive.learned && state.campaign.hive.learned.tyrKillsByDatasheet) learnedKills = Number(state.campaign.hive.learned.tyrKillsByDatasheet[other.datasheetId]) || 0;
       if (learnedKills) f *= 1 + Math.min(0.4, learnedKills * 0.08);
+      var planNow = battle._tyrPlan;
+      var intentNow = planNow && planNow.assignments ? planNow.assignments[unit.id] : null;
+      if (intentNow && intentNow.targetId === other.id) f *= 2.5;
+      else if (planNow && intentNow && intentNow.group && Array.isArray(planNow.groups)) {
+        var grpNow = planNow.groups.find(function (g) { return g.id === intentNow.group; });
+        if (grpNow && grpNow.targetId === other.id) f *= 1.6;
+      }
       if (prefs.isolated) {
         var friendDist = Infinity;
         battle.units.forEach(function (fr) {
@@ -3085,7 +3153,7 @@
         if (friendDist > 9) f *= prefs.isolated;
       }
       var threat = AI.threatOf({ weapons: (ods && ods.weapons) || [], models: modelsAlive(other) }) || 0;
-      return f * (1 + threat / 100) / (1 + unitEdgeInches(unit, other));
+      return f * (1 + Math.min(2, threat / 100)) / (1 + unitEdgeInches(unit, other));
     }
     function targetsForWeapon(w) {
       var r = weaponRange(w);
@@ -3100,14 +3168,34 @@
         .sort(function (a, b) { return b.score - a.score; })
         .map(function (x) { return x.other; });
     }
-    // Choisir la première arme (plus longue portée d'abord) ayant une cible réelle.
+    function approxDiceExpr(expr) {
+      var s = String(expr === undefined || expr === null ? '1' : expr).trim();
+      if (/^\d+$/.test(s)) return Number(s);
+      var total = 0, mm, re = /(\d*)[dD](\d+)/g;
+      while ((mm = re.exec(s))) total += (parseInt(mm[1] || '1', 10) * (parseInt(mm[2], 10) + 1)) / 2;
+      // constantes « +N » éventuelles (ex. 2D6+3)
+      s.split('+').forEach(function (part) { var trimmed = part.trim(); if (/^\d+$/.test(trimmed)) total += Number(trimmed); });
+      return total > 0 ? total : 1;
+    }
+    function approxWeaponEfficiency(w, target) {
+      var hitOn = E.parseTarget(w.BS);
+      var hitP = isFinite(hitOn) ? Math.max(0, Math.min(1, (7 - hitOn) / 6)) : 0.5;
+      var woundOn = E.toWoundNeeded(Number(w.S) || 4, Number(getModelStat(target, 'T', 4)) || 4);
+      var woundP = isFinite(woundOn) ? Math.max(0, Math.min(1, (7 - woundOn) / 6)) : 0.5;
+      var saveNeed = E.parseTarget(E.effectiveSaveOf(getModelStat(target, 'SV', '3+'), w.AP, getModelStat(target, 'INV', null)));
+      var saveFailP = isFinite(saveNeed) ? Math.max(0, Math.min(1, (saveNeed - 1) / 6)) : 0.5;
+      return approxDiceExpr(w.A) * hitP * woundP * saveFailP;
+    }
+    // Choisir le couple arme × cible au meilleur rendement estimé (pas seulement la plus longue portée).
     var ordered = ranged.slice().sort(function (a, b) { return weaponRange(b) - weaponRange(a); });
-    var weapon = null, targets = null;
+    var weapon = null, targets = null, bestPairScore = -Infinity;
     for (var i = 0; i < ordered.length; i++) {
       var kws = (ordered[i].keywords || []).map(function (k) { return String(k).toLowerCase(); });
       if (unit.turn.advanced && kws.indexOf('assault') === -1) continue;
       var t = targetsForWeapon(ordered[i]);
-      if (t.length) { weapon = ordered[i]; targets = t; break; }
+      if (!t.length) continue;
+      var pairScore = libelleCible(t[0]) * (0.3 + approxWeaponEfficiency(ordered[i], t[0]));
+      if (pairScore > bestPairScore) { bestPairScore = pairScore; weapon = ordered[i]; targets = t; }
     }
     if (!weapon) {
       var eligibleRanges = ordered.filter(function (w) {
