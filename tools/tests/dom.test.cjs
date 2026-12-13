@@ -241,6 +241,59 @@ async function main() {
     dom.window.close();
   });
 
+  await test('dense tyranid army: every unit moves or has an acceptable hold reason', async () => {
+    const dom = new JSDOM(html, { runScripts: 'dangerously', resources: 'usable', url: 'http://localhost/' });
+    await new Promise((r) => setTimeout(r, 80));
+    const win = dom.window;
+    const doc = win.document;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    clickByText(doc, 'Nouvelle bataille');
+    await sleep(40);
+    function checkUnitByName(name) {
+      const wrap = Array.from(doc.querySelectorAll('.choice-block')).find((w) => {
+        const lab = w.querySelector('.label');
+        return lab && lab.textContent.includes(name + ' (');
+      });
+      assert(wrap, 'tyranid picker block: ' + name);
+      const cb = wrap.querySelector('input[type="checkbox"]');
+      if (!cb.checked) { cb.checked = true; cb.dispatchEvent(new win.Event('change', { bubbles: true })); }
+    }
+    ['Hive Tyrant', 'Carnifexes', 'Exocrine', 'Gargoyles', 'Zoanthropes'].forEach(checkUnitByName);
+    await sleep(60);
+    const seedInput = doc.querySelector('#seed-input');
+    if (seedInput) seedInput.value = 'ruche-42';
+    const sel = doc.querySelector('#first-turn-sel');
+    if (sel) { sel.value = 'TYR'; sel.dispatchEvent(new win.Event('change', { bubbles: true })); }
+    clickByText(doc, 'Lancer la bataille');
+    await sleep(50);
+    clickByText(doc, 'Valider le déploiement');
+    await sleep(50);
+    const readBattle = () => JSON.parse(win.localStorage.getItem('ffh-mind.battle.v5') || '{}');
+    const before = readBattle();
+    const posBefore = {};
+    (before.units || []).filter((u) => u.side === 'TYR').forEach((u) => { posBefore[u.id] = { x: u.pos.x, y: u.pos.y, name: u.name }; });
+    const sim = Array.from(doc.querySelectorAll('button')).find((b) => b.textContent.includes('Simuler la phase Tyranide'));
+    assert(sim, 'simulate button exists');
+    sim.click();
+    await sleep(120);
+    const after = readBattle();
+    const tw = (after.table && after.table.w) || 44;
+    const th = (after.table && after.table.h) || 30;
+    const logTextAll = (after.log || []).map((e) => e.text || '').join('\n');
+    assert(logTextAll.includes('Plan de la Ruche'), 'hive plan logged at phase start');
+    assert(!/NaN/.test(logTextAll), 'no NaN in journal');
+    (after.units || []).filter((u) => u.side === 'TYR' && posBefore[u.id]).forEach((u) => {
+      const b0 = posBefore[u.id];
+      const moved = Math.hypot((u.pos.x - b0.x) / 100 * tw, (u.pos.y - b0.y) / 100 * th);
+      const holdsObjective = (after.objectives || []).some((o) => Math.hypot(u.pos.x / 100 * tw - o.x / 100 * tw, u.pos.y / 100 * th - o.y / 100 * th) <= 3);
+      const firedForReal = logTextAll.includes(b0.name + ' attaque');
+      const acceptable = moved >= 0.5 || firedForReal || holdsObjective;
+      assert(acceptable, b0.name + ' moved more than token distance or has an acceptable hold reason (moved=' + moved.toFixed(1) + ', fired=' + firedForReal + ', holdsObjective=' + holdsObjective + ')');
+      if (b0.name === 'Gargoyles') assert(moved > 2, 'gargoyles escape dense deployment and really advance, moved=' + moved.toFixed(1));
+    });
+    dom.window.close();
+  });
+
   await test('eligible leader can attach to a bodyguard and shares its position', async () => {
     const dom = new JSDOM(html, { runScripts: 'dangerously', resources: 'usable', url: 'http://localhost/' });
     await new Promise((r) => setTimeout(r, 80));
@@ -352,6 +405,53 @@ async function main() {
     assert(copies.every((u) => Number(u.pointsCost) > 0), 'each instance carries real points: ' + copies.map((u) => u.pointsCost).join(','));
     assert(copies[1].customName === 'Garde Alpha' && copies[1].displayName === 'Garde Alpha', 'per-instance rename persisted into battle');
     assert(copies[0].displayName !== copies[2].displayName, 'unnamed copies are distinguishable in battle');
+    dom.window.close();
+  });
+
+  await test('picker count updates rename fields live on input without blur', async () => {
+    const stylesCss = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
+    assert(stylesCss.includes('.choice input[type="checkbox"]'), 'checkbox-only 20px rule in CSS');
+    assert(!/^\.choice input \{/m.test(stylesCss), 'no bare .choice input width rule crushing text/number fields');
+    const dom = new JSDOM(html, { runScripts: 'dangerously', resources: 'usable', url: 'http://localhost/' });
+    await new Promise((r) => setTimeout(r, 80));
+    const win = dom.window;
+    const doc = win.document;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    clickByText(doc, 'Nouvelle bataille');
+    await sleep(40);
+    const budgetSel = doc.querySelector('#budget-sel');
+    if (budgetSel) { budgetSel.value = '2000'; budgetSel.dispatchEvent(new win.Event('change', { bubbles: true })); }
+    await sleep(30);
+    function dwBlock() {
+      return Array.from(doc.querySelectorAll('.choice-block')).find((w) => {
+        const lab = w.querySelector('.label');
+        return lab && lab.textContent.includes('Deathwing Knights (');
+      });
+    }
+    function renameFields(wrap) {
+      return Array.from(wrap.querySelectorAll('input')).filter((i) => String(i.placeholder || '').includes('Nom officiel'));
+    }
+    let wrap = dwBlock();
+    assert(wrap, 'Deathwing block');
+    assert(!wrap.classList.contains('choice'), 'unit row no longer carries the flex .choice class crushing its fields');
+    const cb = wrap.querySelector('input[type="checkbox"]');
+    if (!cb.checked) { cb.checked = true; cb.dispatchEvent(new win.Event('change', { bubbles: true })); }
+    await sleep(40);
+    wrap = dwBlock();
+    assert(renameFields(wrap).length === 1, 'one rename field at count 1');
+    const countInput = wrap.querySelector('input[type="number"]');
+    assert(countInput && countInput.classList.contains('input-count'), 'count input has dedicated width class');
+    countInput.value = '3';
+    countInput.dispatchEvent(new win.Event('input', { bubbles: true })); // aucun blur/change
+    await sleep(40);
+    wrap = dwBlock();
+    assert(renameFields(wrap).length === 3, 'rename fields follow count on input alone, got ' + renameFields(wrap).length);
+    const minusBtn = Array.from(wrap.querySelectorAll('button')).find((b) => b.textContent === '−');
+    assert(minusBtn, 'minus stepper present');
+    minusBtn.click();
+    await sleep(40);
+    wrap = dwBlock();
+    assert(renameFields(wrap).length === 2, 'stepper down reduces rename fields live, got ' + renameFields(wrap).length);
     dom.window.close();
   });
 
@@ -1037,11 +1137,12 @@ async function main() {
       allies: [], synapseNearby: true, difficulty: 'normal', rand: () => 0.99
     };
     const dec = AI.decide(w);
-    assert(dec.kind === 'move-objective' && dec.objId === 'o1', 'objective kind matches the app consumer: ' + dec.kind);
+    // Refonte proactive : l'objectif peut être servi par move-objective (legacy) ou move-intent vers l'objectif.
+    assert(dec.kind === 'move-objective' && dec.objId === 'o1' || dec.kind === 'move-intent' && dec.dest && Math.hypot(dec.dest.x - 10, dec.dest.y - 0) <= 1, 'objective decision matches the app consumer: ' + dec.kind + ' dest=' + JSON.stringify(dec.dest || null));
     assert(Array.isArray(dec.candidates) && dec.candidates.length >= 1, 'candidates are explained');
     const dec2 = AI.decide(Object.assign({}, w, { canCharge: true, enemies: [{ id: 'e1', name: 'Ennemi', x: 1, y: 0, dist: 7, wounds: 5, value: 3, distToFriends: 10 }] }));
     assert(dec2.profile && dec2.difficulty, 'decision metadata');
-    assert(['charge', 'move-objective', 'hold', 'advance', 'shoot'].indexOf(dec2.kind) !== -1, 'known kind: ' + dec2.kind);
+    assert(['charge', 'move-objective', 'move-intent', 'hold', 'advance', 'shoot'].indexOf(dec2.kind) !== -1, 'known kind: ' + dec2.kind);
     // Hors portée de tir : tous les profils doivent progresser (jamais hold, jamais NaN).
     Object.keys(AI.PROFILES).forEach((pid) => {
       const far = {
@@ -1053,7 +1154,7 @@ async function main() {
       };
       const dfar = AI.decide(far);
       assert(dfar.candidates.every((c) => isFinite(c.score)), pid + ': finite scores, got ' + dfar.candidates.map((c) => c.score).join(','));
-      assert(dfar.kind === 'advance' || dfar.kind === 'move-objective', pid + ' advances out of range, got ' + dfar.kind);
+      assert(dfar.kind === 'advance' || dfar.kind === 'move-objective' || dfar.kind === 'move-intent', pid + ' advances out of range, got ' + dfar.kind);
     });
     // Phase de charge : chargeOnly doit déclarer la charge à 8".
     const chargeWorld = {
@@ -1064,6 +1165,38 @@ async function main() {
       rand: () => 0.99, difficulty: 'normal'
     };
     assert(AI.decide(chargeWorld).kind === 'charge', 'chargeOnly declares charge at 8"');
+    // Refonte Ruche : plan collectif — répartition des forces, pas d'envoi massif sur un seul objectif.
+    const hiveWorld = {
+      difficulty: 'normal', round: 1, roundsTotal: 5,
+      units: [
+        { id: 't1', side: 'TYR', profile: 'TERMAGANT', x: 10, y: 5 },
+        { id: 'h1', side: 'TYR', profile: 'HORMAGAUNT', x: 12, y: 5 },
+        { id: 'h2', side: 'TYR', profile: 'HORMAGAUNT', x: 30, y: 5 },
+        { id: 'sm1', side: 'SM', profile: 'SWARM', x: 22, y: 25, wounds: 8, models: 5, value: 40 }
+      ],
+      objectives: [
+        { id: 'o1', name: 'Arriere', x: 10, y: 8, holder: 'TYR', smNear: 0, tyrNear: 1, smNearest: 20, tyrNearest: 3, accessible: true },
+        { id: 'o2', name: 'Centre', x: 22, y: 15, holder: null, smNear: 0, tyrNear: 0, smNearest: 9, accessible: true },
+        { id: 'o3', name: 'Flanc', x: 34, y: 15, holder: 'SM', smNear: 5, tyrNear: 0, smNearest: 2, accessible: true }
+      ]
+    };
+    const hivePlan = AI.planHive(hiveWorld);
+    assert(hivePlan.assignments.t1 && hivePlan.assignments.t1.objectiveId === 'o1', 'termagant guards the rear objective: ' + JSON.stringify(hivePlan.assignments.t1));
+    const hormaObjectives = new Set([hivePlan.assignments.h1 && hivePlan.assignments.h1.objectiveId, hivePlan.assignments.h2 && hivePlan.assignments.h2.objectiveId].filter(Boolean));
+    assert(hormaObjectives.size === 2, 'hormagaunts split across two objectives, got ' + Array.from(hormaObjectives).join(','));
+    assert(hivePlan.groups.length >= 2, 'tactical groups formed: ' + hivePlan.groups.map((g) => g.id).join(','));
+    // Déplacement proactif d'un profil nommé sans cible à portée (Lictor vers un personnage isolé).
+    const lictorWorld = {
+      unit: { id: 'lic1', x: 4, y: 5, side: 'TYR' }, profile: 'LICTOR', move: 8,
+      canShoot: false, canCharge: true, canAdvance: true, table: { w: 44, h: 30 }, terrain: [],
+      intent: { intent: 'ambush', targetId: 'smchar', group: 'infiltration' },
+      enemies: [{ id: 'smchar', name: 'Capitaine', x: 34, y: 20, hasLoS: false, inRange: false, dist: 33, wounds: 6, value: 60, isCharacter: true, isolated: true, range: 12 }],
+      objectives: [{ id: 'o2', name: 'Centre', x: 22, y: 15, holder: null, dist: 20, value: 28 }],
+      rand: () => 0.99, difficulty: 'normal'
+    };
+    const lictorDec = AI.decide(lictorWorld);
+    assert(lictorDec.kind === 'move-intent' || lictorDec.kind === 'advance', 'lictor moves proactively out of range, got ' + lictorDec.kind);
+    assert(lictorDec.intent && lictorDec.intent.kind === 'ambush', 'lictor decision carries its infiltration intent');
   });
 
   await test('campaign pool keeps distinct instances of the same datasheet', async () => {

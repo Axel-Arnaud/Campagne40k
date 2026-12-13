@@ -1117,7 +1117,16 @@
     var table = battle.table || { w: TW(), h: TH() };
     var tyr = (battle.units || []).filter(function (u) { return u.side === 'TYR' && isAlive(u) && (!onlyUnitId || u.id === onlyUnitId); });
     function tyrOverlap(u) { return unitOverlapsOther(u, u.pos, battle, function (o) { return o.side === 'TYR'; }); }
-    function tryCandidate(u, candidate) { u.pos = candidate; return !tyrOverlap(u); }
+    function tryCandidate(u, candidate) {
+      u.pos = candidate;
+      if (tyrOverlap(u)) return false;
+      // Ne jamais garer une unité au sol à l'intérieur d'un décor bloquant (sinon départ bloqué à chaque activation).
+      if (!unitIsFlying(u)) {
+        var inside = T.insideTerrain({ x: candidate.x / 100 * table.w, y: candidate.y / 100 * table.h }, battle.terrain || []);
+        if (inside && (T.TYPES[inside.type] || {}).blocksMovement) return false;
+      }
+      return true;
+    }
     var ok = true;
     tyr.forEach(function (u) {
       if (!tyrOverlap(u)) return;
@@ -1179,6 +1188,15 @@
         if (!u) return;
         u.isReserve = true;
         u.reserveRound = Number(r.round);
+        if (side === 'TYR' && battle._tyrPlan && Array.isArray(battle._tyrPlan.reserves)) {
+          var reserveAssign = battle._tyrPlan.reserves.find(function (ra) { return String(ra.datasheetId) === String(id) && Number(ra.round) === Number(r.round); });
+          if (reserveAssign && reserveAssign.objectiveId) {
+            u._reserveObjectiveId = reserveAssign.objectiveId;
+            // Amorcer la mémoire tactique : l'hystérésis du prochain plan favorisera cet objectif.
+            battle._tyrIntents = battle._tyrIntents || {};
+            if (!battle._tyrIntents[u.id]) battle._tyrIntents[u.id] = { intent: 'objective', objectiveId: reserveAssign.objectiveId, group: 'assaut', reason: 'Réserve : objectif assigné par le plan de Ruche.' };
+          }
+        }
         var span = n > 1 ? idx * (60 / (n - 1)) : 30;
         u.pos = { x: E.clamp(20 + span, 3, 97), y: side === 'SM' ? 90 : 8 };
         u.turn = { moved: false, advanced: false, fellBack: false, shot: false, charged: false, fought: false, action: '', movedInches: 0, advanceRoll: 0, moveHistory: [] };
@@ -2361,6 +2379,75 @@
     return Math.max(0, max - (unit.turn.movedInches || 0));
   }
 
+  /** Monde collectif pour le plan de Ruche (niveau 1) : unités, objectifs scorés, réserves, mémoire, apprentissage observé. */
+  function hiveWorld(battle) {
+    var mission = getMission(battle.missionId);
+    var learned = (state.campaign && state.campaign.hive && state.campaign.hive.learned) || null;
+    var units = (battle.units || []).filter(isAlive).map(function (u) {
+      var ds = getDatasheet(u.datasheetId);
+      var kws = ((ds && ds.keywords) || []).map(function (k) { return String(k).toLowerCase(); });
+      var pin = unitInches(u);
+      return {
+        id: u.id, side: u.side, datasheetId: u.datasheetId, name: uName(u), profile: unitProfile(u),
+        x: pin.x, y: pin.y, wounds: u.woundsRemaining, models: modelsAlive(u),
+        value: AI.threatOf({ weapons: (ds && ds.weapons) || [], models: modelsAlive(u) }),
+        range: maxShootRange(u),
+        isSynapse: kws.indexOf('synapse') !== -1,
+        isCharacter: isCharacterUnit(ds), isSupport: attachRoleFor(ds) === 'Support',
+        isMonster: kws.indexOf('monster') !== -1, isVehicle: kws.indexOf('vehicle') !== -1,
+        heavy: kws.indexOf('monster') !== -1 || kws.indexOf('vehicle') !== -1,
+        // Apprentissage : pour une cible SM, tyrKillsByDatasheet = destructions observées de cette fiche SM.
+        learned: learned && learned.tyrKillsByDatasheet ? (Number(learned.tyrKillsByDatasheet[u.datasheetId]) || 0) : 0
+      };
+    });
+    var objectives = (battle.objectives || []).map(function (o) {
+      function near(side) {
+        var n = 0, nearest = Infinity;
+        (battle.units || []).forEach(function (u) {
+          if (u.side !== side || !isAlive(u)) return;
+          var dd = distToPointInches(u, o);
+          if (dd < nearest) nearest = dd;
+          if (dd <= 6) n += modelsAlive(u);
+        });
+        return { n: n, nearest: nearest };
+      }
+      var smn = near('SM'), tyrn = near('TYR');
+      var pt = { x: o.x / 100 * TW(), y: o.y / 100 * TH() };
+      var nearestTyr = null, nearestDist = Infinity;
+      (battle.units || []).forEach(function (u) {
+        if (u.side !== 'TYR' || !isAlive(u)) return;
+        var dd = distToPointInches(u, o);
+        if (dd < nearestDist) { nearestDist = dd; nearestTyr = u; }
+      });
+      var accessible = false;
+      if (nearestTyr) {
+        var fromPt = unitInches(nearestTyr);
+        var flying = unitIsFlying(nearestTyr);
+        var route = AI.pathToward(fromPt, pt, tableOf(), terrainOf(), { flying: flying, blockedPoints: [] });
+        accessible = route.length > 0 || !T.movementBlocked(fromPt, pt, terrainOf(), { flying: flying }).blocked;
+      }
+      return { id: o.id, name: o.name, x: pt.x, y: pt.y, holder: o.holder, smNear: smn.n, tyrNear: tyrn.n, smNearest: smn.nearest, tyrNearest: tyrn.nearest, accessible: accessible };
+    });
+    var reserves = [];
+    if (mission && Array.isArray(mission.reserves)) {
+      mission.reserves.forEach(function (r) {
+        if (!r || !Array.isArray(r.ids)) return;
+        if (Number(r.round) < Number(battle.round)) return;
+        r.ids.forEach(function (id) {
+          var rds = getDatasheet(id);
+          reserves.push({ datasheetId: id, profile: rds ? AI.profileFor(rds) : 'SWARM', round: Number(r.round) });
+        });
+      });
+    }
+    return {
+      units: units, objectives: objectives, reserves: reserves,
+      difficulty: battle.difficulty || state.ui.difficulty || 'normal',
+      round: battle.round, roundsTotal: (mission && Number(mission.rounds)) || 5,
+      previous: battle._tyrIntents || null,
+      secondaryObjective: (mission && mission.secondaryObjective) || null
+    };
+  }
+
   /**
    * Monde partiellement connu de l'IA (aucune donnée cachée : elle ne voit
    * que ce que le jeu sait — positions, ligne de vue, portée, objectifs).
@@ -2384,21 +2471,47 @@
         var fd = distInches(e, f);
         if (fd < friendD) friendD = fd;
       });
+      var ekws = ((eds && eds.keywords) || []).map(function (k) { return String(k).toLowerCase(); });
+      var learnedSmKills = 0;
+      if (state.campaign && state.campaign.hive && state.campaign.hive.learned && state.campaign.hive.learned.tyrKillsByDatasheet) learnedSmKills = Number(state.campaign.hive.learned.tyrKillsByDatasheet[e.datasheetId]) || 0;
       return {
         id: e.id, name: e.name, x: p.x, y: p.y,
-        wounds: e.woundsRemaining, models: modelsAlive(e),
+        wounds: e.woundsRemaining, models: modelsAlive(e), datasheetId: e.datasheetId,
         value: AI.threatOf({ weapons: (eds && eds.weapons) || [], models: modelsAlive(e) }),
         hasLoS: los.visible, inRange: range > 0 && d <= range, dist: d, centerDist: dCenter,
-        distToFriends: friendD === Infinity ? 0 : friendD
+        distToFriends: friendD === Infinity ? 0 : friendD,
+        range: maxShootRange(e),
+        isCharacter: isCharacterUnit(eds), isSupport: attachRoleFor(eds) === 'Support',
+        isMonster: ekws.indexOf('monster') !== -1, isVehicle: ekws.indexOf('vehicle') !== -1,
+        heavy: ekws.indexOf('monster') !== -1 || ekws.indexOf('vehicle') !== -1,
+        objectiveHolder: (battle.objectives || []).some(function (ob) { return ob.holder === e.side && distToPointInches(e, ob) <= 3; }),
+        isolated: friendD > 9,
+        learned: learnedSmKills
       };
     });
+    var planObjectives = (battle._tyrPlan && battle._tyrPlan.objectives) || [];
     var objectives = (battle.objectives || []).map(function (obj) {
-      return { id: obj.id, name: obj.name, x: obj.x / 100 * TW(), y: obj.y / 100 * TH(), holder: obj.holder, dist: distToPointInches(unit, obj) };
+      var planObj = planObjectives.find(function (po) { return po.id === obj.id; }) || null;
+      return { id: obj.id, name: obj.name, x: obj.x / 100 * TW(), y: obj.y / 100 * TH(), holder: obj.holder, dist: distToPointInches(unit, obj), state: planObj ? planObj.state : null, value: planObj ? planObj.value : 5 };
     });
-    var allies = battle.units.filter(function (a) { return a.side === unit.side && a.id !== unit.id && isAlive(a); }).map(unitInches);
+    var allies = battle.units.filter(function (a) { return a.side === unit.side && a.id !== unit.id && isAlive(a); }).map(function (a) { var ap = unitInches(a); return { id: a.id, x: ap.x, y: ap.y }; });
+    var synapseAnchor = null;
+    (battle.units || []).forEach(function (a) {
+      if (a.side !== unit.side || a.id === unit.id || !isAlive(a)) return;
+      var ads = getDatasheet(a.datasheetId);
+      var akws = ((ads && ads.keywords) || []).map(function (k) { return String(k).toLowerCase(); });
+      if (akws.indexOf('synapse') === -1) return;
+      var ap2 = unitInches(a);
+      if (!synapseAnchor || E.distPointsInches(from, ap2, tableOf()) < E.distPointsInches(from, synapseAnchor, tableOf())) synapseAnchor = ap2;
+    });
     return {
       unit: { id: unit.id, x: from.x, y: from.y, side: unit.side, name: unit.name },
       profile: AI.profileFor(ds),
+      intent: (battle._tyrPlan && battle._tyrPlan.assignments && battle._tyrPlan.assignments[unit.id]) || null,
+      planName: battle._tyrPlan ? battle._tyrPlan.planName : null,
+      synapseAnchor: synapseAnchor,
+      blockedPoints: unitBlockedPoints(unit, battle),
+      maxRange: range,
       move: remainingMoveOf(unit),
       canShoot: !o.noShoot && E.canShoot(unit, battle) && range > 0,
       // chargeOnly (phase de charge) : la charge reste possible même avec noShoot.
@@ -2443,31 +2556,50 @@
   }
 
   function unitBlockedPoints(unit, battle) {
-    var fromClearance = baseRadiusInches(unit);
+    // Rayons basés sur l'empreinte réelle (unités multi-modèles incluses), pas le seul socle central :
+    // l'A* route alors avec la vraie garde latérale et l'exécution ne cale pas en coin d'allié.
     var table = battle.table || { w: TW(), h: TH() };
     var tw = Number(table.w) > 0 ? Number(table.w) : TW();
     var th = Number(table.h) > 0 ? Number(table.h) : TH();
+    var ownFp = unitFootprint(unit, tw, th);
+    var ownR = Math.max(ownFp.halfW, ownFp.halfH);
     return (battle.units || []).filter(function (o) {
       return o.id !== unit.id && isAlive(o) && !isAttachedLeader(o) && o.side === unit.side;
     }).map(function (o) {
-      return { x: o.pos.x / 100 * tw, y: o.pos.y / 100 * th, r: fromClearance + baseRadiusInches(o) + MODEL_GAP_IN };
+      var oFp = unitFootprint(o, tw, th);
+      return { x: o.pos.x / 100 * tw, y: o.pos.y / 100 * th, r: ownR + Math.max(oFp.halfW, oFp.halfH) + MODEL_GAP_IN };
     });
   }
 
   /** Si la destination est bouchée, chercher une sortie libre autour (rayons/angle) dans le budget. */
   function chargeSafeT(a, b, battle, unit, flying) {
+    // Même discipline que safeStopT : échantillonnage + arrêt précoce au premier blocage
+    // (pas de tunnelisation à travers un allié dont la position finale serait libre).
     function ok(t) {
       var p = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+      if (flying && t < 1) return true; // survol : seule la fin compte
       if (!flying && T.movementBlocked(a, p, terrainOf(), { flying: false }).blocked) return false;
       var inside = T.insideTerrain(p, terrainOf());
       if (!flying && inside && (T.TYPES[inside.type] || {}).blocksMovement) return false;
       return !unitOverlapsOther(unit, inchesToBoard(p.x, p.y), battle, function (o) { return o.side === unit.side; });
     }
-    if (ok(1)) return 1;
-    if (!ok(0)) return 0;
-    var lo = 0, hi = 1;
-    for (var i = 0; i < 14; i += 1) { var mid = (lo + hi) / 2; if (ok(mid)) lo = mid; else hi = mid; }
-    return lo;
+    var segLen = E.distPointsInches(a, b, tableOf());
+    if (segLen <= 0.001) return 1;
+    if (flying && ok(1)) return 1;
+    var steps = Math.max(1, Math.ceil(segLen / 0.25));
+    var lastGood = 0;
+    var startBlocked = false;
+    for (var s = 1; s <= steps; s += 1) {
+      var t2 = s / steps;
+      if (ok(t2)) {
+        if (startBlocked) return t2;
+        lastGood = t2;
+      } else {
+        if (s === 1) { startBlocked = true; continue; }
+        return lastGood;
+      }
+    }
+    return startBlocked ? 0 : 1;
   }
 
   /** Charge : détour + troncature, jamais superposition avec un allié. */
@@ -2512,13 +2644,17 @@
       var inside = T.insideTerrain(p, terrain);
       return !!(inside && (T.TYPES[inside.type] || {}).blocksMovement);
     }
+    var routeAttempts = 0;
+    var maxRouteAttempts = 40; // plafond A* : évite les freezes synchrones en armée dense
     for (var radius = 0.5; radius <= maxRadius; radius += 0.5) {
       for (var angle = 0; angle < 360; angle += 30) {
+        if (routeAttempts >= maxRouteAttempts) return [];
         var rad = angle * Math.PI / 180;
         var candidate = { x: E.clamp(dest.x + Math.cos(rad) * radius, 0.1, table.w - 0.1), y: E.clamp(dest.y + Math.sin(rad) * radius, 0.1, table.h - 0.1) };
         var candidatePct = inchesToBoard(candidate.x, candidate.y);
         if (unitOverlapsOther(unit, candidatePct, battle, unit.side === 'TYR' ? function (o) { return o.side === 'TYR'; } : null)) continue;
         if (destinationInsideBlocking(candidate)) continue;
+        routeAttempts += 1;
         var route = AI.pathToward(from, candidate, table, terrain, { flying: flying, blockedPoints: blockedPoints });
         if (route.length) return route;
         if (!T.movementBlocked(from, candidate, terrain, { flying: flying }).blocked && !extraAt(candidate)) return [candidate];
@@ -2529,31 +2665,64 @@
   }
 
   function safeStopT(a, b, battle, unit, flying) {
-    function ok(t) {
-      var p = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
-      var inside = T.insideTerrain(p, terrainOf());
-      if (!flying && T.movementBlocked(a, p, terrainOf(), { flying: false }).blocked) return false;
-      if (!flying && inside && (T.TYPES[inside.type] || {}).blocksMovement) return false;
-      if (unit.side === 'TYR' && unitOverlapsOther(unit, inchesToBoard(p.x, p.y), battle, function (o) { return o.side === 'TYR'; })) return false;
-      return !battle.units.some(function (o) {
-        if (o.id === unit.id || o.side === unit.side || !isAlive(o) || isAttachedLeader(o)) return false;
-        return E.distPointsInches(p, unitInches(o), tableOf()) <= E.RULES.engagementHorizontal + 0.05;
+    // Échantillonnage du segment (pas de 0,25"), arrêt précoce au premier blocage :
+    // - sol : on s'arrête AVANT le premier échantillon bloqué (jamais de tunnelisation
+    //   à travers un allié, un anneau d'engagement ou un décor) ; si le départ est déjà
+    //   bloqué (superposition initiale), on autorise le premier échantillon libre (échappement).
+    // - vol : si la destination finale est légale, survol libre jusqu'au bout.
+    // Les positions des modèles alliés sont mises en cache pour tout le segment (perf).
+    var segLen = E.distPointsInches(a, b, tableOf());
+    if (segLen <= 0.001) return 1;
+    var tw = TW(), th = TH();
+    var cachedOthers = (battle.units || []).filter(function (o) {
+      return o.id !== unit.id && isAlive(o) && !isAttachedLeader(o);
+    }).map(function (o) { return { unit: o, models: modelPositions(o, tw, th) }; });
+    function overlapsAllyAt(pInches) {
+      if (unit.side !== 'TYR') return false;
+      var own = unitModelsAtPercent(unit, inchesToBoard(pInches.x, pInches.y), tw, th);
+      return cachedOthers.some(function (co) {
+        if (co.unit.side !== 'TYR') return false;
+        return own.some(function (m1) { return co.models.some(function (m2) { return modelsOverlap(m1, m2); }); });
       });
     }
-    if (ok(1)) return 1;
-    if (!ok(0)) return 0;
-    var lo = 0, hi = 1;
-    for (var i = 0; i < 14; i += 1) {
-      var mid = (lo + hi) / 2;
-      if (ok(mid)) lo = mid; else hi = mid;
+    function enemyEngagementAt(p) {
+      return cachedOthers.some(function (co) {
+        if (co.unit.side === unit.side) return false;
+        return E.distPointsInches(p, unitInches(co.unit), tableOf()) <= E.RULES.engagementHorizontal + 0.05;
+      });
     }
-    return lo;
+    function pointOk(p, finalPosition) {
+      if (!flying) {
+        var inside = T.insideTerrain(p, terrainOf());
+        if (inside && (T.TYPES[inside.type] || {}).blocksMovement) return false;
+        if (T.movementBlocked(a, p, terrainOf(), { flying: false }).blocked) return false;
+      }
+      if (flying && !finalPosition) return true; // survol libre en cours de route
+      return !overlapsAllyAt(p) && !enemyEngagementAt(p);
+    }
+    function pointAt(t) { return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }; }
+    if (flying && pointOk(b, true)) return 1;
+    var steps = Math.max(1, Math.ceil(segLen / 0.25));
+    var lastGood = 0;
+    var startBlocked = false;
+    for (var s = 1; s <= steps; s += 1) {
+      var t = s / steps;
+      if (pointOk(pointAt(t), t >= 1)) {
+        if (startBlocked) return t; // échappement : premier point libre
+        lastGood = t;
+      } else {
+        if (s === 1) { startBlocked = true; continue; }
+        return lastGood; // arrêt précoce avant le premier blocage (pas de tunnel)
+      }
+    }
+    return startBlocked ? 0 : 1;
   }
 
-  function aiMoveUnit(battle, unit, decision) {
+  function aiMoveUnit(battle, unit, decision, opts) {
     if (!isAlive(unit) || E.isEngaged(unit, battle)) return;
     E.ensureTurnFlags(unit);
-    if (unit.turn.moved || unit.turn.advanced || unit.turn.fellBack) return;
+    var allowReentry = !!(opts && opts.allowReentry);
+    if (!allowReentry && (unit.turn.moved || unit.turn.advanced || unit.turn.fellBack)) return;
 
     var prof = AI.PROFILES[(decision && decision.profile) || unitProfile(unit)] || AI.PROFILES.SWARM;
     if (!decision || decision.kind === 'hold' || decision.kind === 'shoot') {
@@ -2564,7 +2733,10 @@
     }
 
     var dest = null;
-    if (decision.kind === 'move-objective') {
+    var destLabel = decision.destLabel || '';
+    if (decision.kind === 'move-intent' && decision.dest && isFinite(decision.dest.x) && isFinite(decision.dest.y)) {
+      dest = { x: Number(decision.dest.x), y: Number(decision.dest.y) };
+    } else if (decision.kind === 'move-objective') {
       var obj = (battle.objectives || []).find(function (o) { return o.id === decision.objId; });
       if (obj) dest = { x: obj.x / 100 * TW(), y: obj.y / 100 * TH() };
     } else if (decision.targetId) {
@@ -2584,7 +2756,12 @@
     var advance = false;
     var advanceRoll = 0;
     var direct = E.distPointsInches(from, dest, tableOf());
-    if (direct > budget + 0.01 && E.canAdvance(unit, battle)) {
+    if (unit.turn.advanced && unit.turn.advanceRoll) {
+      // Réentrée anti-immobilisme : le jet d'avance déjà effectué est réutilisé, jamais relancé.
+      advance = true;
+      advanceRoll = Number(unit.turn.advanceRoll) || 0;
+      budget += advanceRoll;
+    } else if (direct > budget + 0.01 && E.canAdvance(unit, battle)) {
       advanceRoll = E.rollD6(battle);
       advance = true;
       budget += advanceRoll;
@@ -2601,28 +2778,62 @@
       else waypoints = findFreeRouteAround(unit, battle, from, dest, budget, flying);
     }
 
-    var cur = from;
-    var used = 0;
-    for (var i = 0; i < waypoints.length; i += 1) {
-      var wp = waypoints[i];
-      var seg = E.distPointsInches(cur, wp, tableOf());
-      if (seg <= 0.001) continue;
-      var allowed = Math.min(seg, budget - used);
-      if (allowed <= 0.001) break;
-      var t = allowed / seg;
-      var safeT = safeStopT(cur, wp, battle, unit, flying);
-      if (t > safeT) t = safeT;
-      if (t <= 0.001) break;
-      cur = { x: cur.x + (wp.x - cur.x) * t, y: cur.y + (wp.y - cur.y) * t };
-      used += seg * t;
-      if (t < 1) break;
+    function walkPath(wps) {
+      var c = { x: from.x, y: from.y };
+      var u2 = 0;
+      for (var wi = 0; wi < (wps || []).length; wi += 1) {
+        var wp2 = wps[wi];
+        var seg2 = E.distPointsInches(c, wp2, tableOf());
+        if (seg2 <= 0.001) continue;
+        var allowed2 = Math.min(seg2, budget - u2);
+        if (allowed2 <= 0.001) break;
+        var t2 = Math.min(allowed2 / seg2, safeStopT(c, wp2, battle, unit, flying));
+        if (t2 <= 0.001) break;
+        c = { x: c.x + (wp2.x - c.x) * t2, y: c.y + (wp2.y - c.y) * t2 };
+        u2 += seg2 * t2;
+        if (t2 < 1) break;
+      }
+      return { end: c, used: u2 };
+    }
+    var walk = walkPath(waypoints);
+    var cur = walk.end;
+    var used = walk.used;
+    if (used < 0.5) {
+      // Le trajet choisi cale presque immédiatement : retenter par un contournement libre,
+      // puis en dernier recours vers la destination elle-même.
+      var altRoute = findFreeRouteAround(unit, battle, from, dest, budget, flying);
+      if (altRoute && altRoute.length) {
+        var altWalk = walkPath(altRoute);
+        if (altWalk.used > used) { cur = altWalk.end; used = altWalk.used; }
+      }
+      if (used < 0.5) {
+        var directWalk = walkPath([dest]);
+        if (directWalk.used > used) { cur = directWalk.end; used = directWalk.used; }
+      }
+      if (used < 0.5) {
+        // Échappement latéral : contourner l'obstacle/allié qui bloque, perpendiculairement à la direction visée.
+        var dirLen0 = Math.hypot(dest.x - from.x, dest.y - from.y) || 1;
+        var perpX = -(dest.y - from.y) / dirLen0, perpY = (dest.x - from.x) / dirLen0;
+        var ownFp2 = unitFootprint(unit, TW(), TH());
+        var lateralBase = Math.max(3, Math.max(ownFp2.halfW, ownFp2.halfH) + 2);
+        var lateralOffsets = [lateralBase, -lateralBase, lateralBase * 2, -lateralBase * 2];
+        for (var lo = 0; lo < lateralOffsets.length && used < 0.5; lo += 1) {
+          var sideCand = {
+            x: E.clamp(from.x + perpX * lateralOffsets[lo], 0.5, TW() - 0.5),
+            y: E.clamp(from.y + perpY * lateralOffsets[lo], 0.5, TH() - 0.5)
+          };
+          var sideWalk = walkPath([sideCand]);
+          if (sideWalk.used > used) { cur = sideWalk.end; used = sideWalk.used; }
+        }
+      }
     }
 
     var movedTotal = used; // distance parcourue le long des waypoints, pas distance nette
     if (movedTotal < 0.05) {
+      if (advance) { unit.turn.advanced = true; unit.turn.advanceRoll = advanceRoll; }
       unit.turn.moved = true;
       unit.turn.action = 'hold';
-      logEvent(battle, uName(unit) + ' : chemin bloqué ou trop court, reste en place. [' + prof.name + ']');
+      logEvent(battle, uName(unit) + ' : aucun déplacement légal malgré le contournement ' + (destLabel ? '(' + destLabel + ') ' : '') + '(alliés ou terrain bloquants), reste en place. [' + prof.name + ']', { kind: decision.kind, profile: decision.profile, intent: decision.intent || null, destLabel: destLabel || null, blocked: true });
       return;
     }
 
@@ -2650,7 +2861,7 @@
       dist: movedTotal, mode: advance ? 'advance' : 'move'
     });
     var why = decision.reason ? ' ' + decision.reason : '';
-    logEvent(battle, uName(unit) + ' [' + prof.name + '] : ' + (advance ? 'Avance' : 'Mouvement') + ' de ' + movedTotal.toFixed(1) + '"' + (advance ? ' (D6=' + advanceRoll + ')' : '') + '.' + why, decision ? { kind: decision.kind, profile: decision.profile, difficulty: decision.difficulty, score: decision.score, candidates: decision.candidates } : null);
+    logEvent(battle, uName(unit) + ' [' + prof.name + '] : ' + (advance ? 'Avance' : 'Mouvement') + ' de ' + movedTotal.toFixed(1) + '"' + (advance ? ' (D6=' + advanceRoll + ')' : '') + '.' + why, decision ? { kind: decision.kind, profile: decision.profile, difficulty: decision.difficulty, score: decision.score, candidates: decision.candidates, intent: decision.intent || null, destLabel: destLabel || null, group: decision.group || null } : null);
   }
 
   function tyrAutoAttack(battle, attacker, target, weapon) {
@@ -2718,18 +2929,94 @@
     if (b.tyrPhaseResolvedRound === b.round) { logEvent(b, 'Phase Tyranide déjà simulée pour ce round.'); save(); render(); return; }
     b.tyrMoveTrails = [];
     b._tyrShootStarted = false;
+    // Niveau 1 : plan collectif de la Ruche, calculé avant toute activation.
+    if (AI.planHive) {
+      b._tyrPlan = AI.planHive(hiveWorld(b));
+      b._tyrIntents = b._tyrPlan.assignments;
+      logEvent(b, 'Plan de la Ruche (round ' + b.round + ') : ' + b._tyrPlan.planName + ' — ' + Object.keys(b._tyrPlan.assignments).length + ' intentions tactiques.', { kind: 'hive-plan', planName: b._tyrPlan.planName, plan: b._tyrPlan });
+    }
     b._tyrQueue = buildTyranidQueue(b);
     continueTyranidPhase();
   }
 
   function buildTyranidQueue(b) {
     var tyrUnits = b.units.filter(function (u) { return u.side === 'TYR' && isAlive(u); }).map(function (u) { return u.id; });
+    // Ordre de mouvement tactique (dans la sous-phase Mouvement) :
+    // assaut/infiltration d'abord, progression, artillerie, soutien, gardiens en dernier.
+    var intentRank = { assault: 0, ambush: 0, objective: 1, 'hunt-major': 1, 'shoot-position': 2, 'support-synapse': 3, guard: 4, hold: 4 };
+    var moveOrder = tyrUnits.slice().sort(function (x, y) {
+      var ax = b._tyrPlan && b._tyrPlan.assignments[x];
+      var ay = b._tyrPlan && b._tyrPlan.assignments[y];
+      var rx = ax && intentRank[ax.intent] !== undefined ? intentRank[ax.intent] : 5;
+      var ry = ay && intentRank[ay.intent] !== undefined ? intentRank[ay.intent] : 5;
+      return rx - ry;
+    });
     var q = [];
-    tyrUnits.forEach(function (id) { q.push({ phase:'move', unitId:id }); });
+    moveOrder.forEach(function (id) { q.push({ phase:'move', unitId:id }); });
     tyrUnits.forEach(function (id) { q.push({ phase:'shoot', unitId:id }); });
     tyrUnits.forEach(function (id) { q.push({ phase:'charge', unitId:id }); });
     tyrUnits.forEach(function (id) { q.push({ phase:'fight', unitId:id }); });
     return q;
+  }
+  function tyrFallbackDecision(battle, unit) {
+    var plan = battle._tyrPlan;
+    var intent = plan && plan.assignments[unit.id];
+    var candidates = [];
+    function addCand(pt, label) { if (pt && isFinite(pt.x) && isFinite(pt.y)) candidates.push({ x: pt.x, y: pt.y, label: label }); }
+    if (intent && intent.objectiveId) {
+      var o1 = (battle.objectives || []).find(function (o) { return o.id === intent.objectiveId; });
+      if (o1) addCand({ x: o1.x / 100 * TW(), y: o1.y / 100 * TH() }, 'objectif ' + o1.name);
+    }
+    (battle.objectives || []).forEach(function (o) { addCand({ x: o.x / 100 * TW(), y: o.y / 100 * TH() }, 'objectif ' + o.name); });
+    var nearestSyn = null, nearestSynD = Infinity;
+    (battle.units || []).forEach(function (a) {
+      if (a.side !== unit.side || a.id === unit.id || !isAlive(a)) return;
+      var ads = getDatasheet(a.datasheetId);
+      var akws = ((ads && ads.keywords) || []).map(function (k) { return String(k).toLowerCase(); });
+      if (akws.indexOf('synapse') === -1) return;
+      var dd = distInches(unit, a);
+      if (dd < nearestSynD) { nearestSynD = dd; nearestSyn = a; }
+    });
+    if (nearestSyn) addCand(unitInches(nearestSyn), 'ralliement synaptique');
+    var nearestEnemy = null, nearestEnemyD = Infinity;
+    (battle.units || []).forEach(function (e) {
+      if (e.side === unit.side || !isAlive(e)) return;
+      var dd2 = distInches(unit, e);
+      if (dd2 < nearestEnemyD) { nearestEnemyD = dd2; nearestEnemy = e; }
+    });
+    if (nearestEnemy) addCand(unitInches(nearestEnemy), 'progression vers ' + uName(nearestEnemy));
+    var fromPt = unitInches(unit);
+    var budget = remainingMoveOf(unit);
+    var flying = unitIsFlying(unit);
+    for (var ci = 0; ci < candidates.length; ci += 1) {
+      var cand = candidates[ci];
+      if (E.distPointsInches(fromPt, cand, tableOf()) < 1) continue;
+      var routed = AI.pathToward(fromPt, cand, tableOf(), terrainOf(), { flying: flying, blockedPoints: unitBlockedPoints(unit, battle) });
+      var pathLen = 0, prevPt = fromPt;
+      var pts = routed.length ? routed.concat([cand]) : [cand];
+      pts.forEach(function (rp) { pathLen += E.distPointsInches(prevPt, rp, tableOf()); prevPt = rp; });
+      if (pathLen <= budget + 6 || E.distPointsInches(fromPt, cand, tableOf()) <= budget) {
+        return { kind: 'move-intent', dest: { x: cand.x, y: cand.y }, destLabel: cand.label, profile: unitProfile(unit), intent: intent ? intent.intent : null, group: intent ? intent.group : null, reason: 'Anti-immobilisme : destination de repli — ' + cand.label + '.' };
+      }
+    }
+    return null;
+  }
+  function tyrAntiImmobilism(battle, unit, dec, posBefore) {
+    if (!isAlive(unit) || E.isEngaged(unit, battle)) return;
+    var movedIn = E.distPointsInches({ x: posBefore.x / 100 * TW(), y: posBefore.y / 100 * TH() }, unitInches(unit), tableOf());
+    if (movedIn >= 0.5) return;
+    // Raisons acceptables de rester sur place :
+    var plan = battle._tyrPlan;
+    var intent = plan && plan.assignments[unit.id];
+    if (intent && intent.objectiveId && (intent.intent === 'guard' || intent.intent === 'objective')) {
+      var obj = (battle.objectives || []).find(function (o) { return o.id === intent.objectiveId; });
+      if (obj && distToPointInches(unit, obj) <= 3) return; // tient déjà son objectif assigné
+    }
+    if (dec && dec.kind === 'shoot') return; // position de tir : tirera en phase de tir
+    unit.turn.moved = false; unit.turn.fellBack = false; // advanced/advanceRoll conservés : jamais de second jet d'avance
+    var fb = tyrFallbackDecision(battle, unit);
+    if (fb) { aiMoveUnit(battle, unit, fb, { allowReentry: true }); return; }
+    logEvent(battle, uName(unit) + ' : aucune action de mouvement possible (aucune destination légale atteignable), reste en place. [anti-immobilisme]');
   }
 
   function continueTyranidPhase() {
@@ -2743,7 +3030,9 @@
 
       if (task.phase === 'move') {
         var dec = aiChooseAction(b, unit);
+        var posBeforeMove = { x: unit.pos.x, y: unit.pos.y };
         aiMoveUnit(b, unit, dec);
+        tyrAntiImmobilism(b, unit, dec, posBeforeMove);
       } else if (task.phase === 'shoot') {
         // trails remain visible during/after tyr move; they are cleared when player moves to shooting step
         var pendingSave = aiShootUnit(b, unit);
@@ -2771,6 +3060,33 @@
     if (ranged.length === 0) return false;
     function weaponRange(w) { return parseInt(String(w.range || '0').replace(/[^0-9]/g, ''), 10) || 0; }
     var from = unitInches(unit);
+    function libelleCible(other) {
+      var ods = getDatasheet(other.datasheetId);
+      var okws = ((ods && ods.keywords) || []).map(function (k) { return String(k).toLowerCase(); });
+      var prof = AI.PROFILES[unitProfile(unit)] || AI.PROFILES.GUN;
+      var prefs = prof.prefs || {};
+      var f = 1;
+      if (isCharacterUnit(ods) && prefs.character) f *= prefs.character;
+      if (attachRoleFor(ods) === 'Support' && prefs.support) f *= prefs.support;
+      if (okws.indexOf('monster') !== -1 && prefs.monster) f *= prefs.monster;
+      if (okws.indexOf('vehicle') !== -1 && prefs.vehicle) f *= prefs.vehicle;
+      if ((okws.indexOf('monster') !== -1 || okws.indexOf('vehicle') !== -1) && prefs.heavy) f *= prefs.heavy;
+      if (prefs.holder && (battle.objectives || []).some(function (ob) { return ob.holder === other.side && distToPointInches(other, ob) <= 3; })) f *= prefs.holder;
+      var learnedKills = 0;
+      if (state.campaign && state.campaign.hive && state.campaign.hive.learned && state.campaign.hive.learned.tyrKillsByDatasheet) learnedKills = Number(state.campaign.hive.learned.tyrKillsByDatasheet[other.datasheetId]) || 0;
+      if (learnedKills) f *= 1 + Math.min(0.4, learnedKills * 0.08);
+      if (prefs.isolated) {
+        var friendDist = Infinity;
+        battle.units.forEach(function (fr) {
+          if (fr.side !== other.side || fr.id === other.id || !isAlive(fr)) return;
+          var fd2 = distInches(other, fr);
+          if (fd2 < friendDist) friendDist = fd2;
+        });
+        if (friendDist > 9) f *= prefs.isolated;
+      }
+      var threat = AI.threatOf({ weapons: (ods && ods.weapons) || [], models: modelsAlive(other) }) || 0;
+      return f * (1 + threat / 100) / (1 + unitEdgeInches(unit, other));
+    }
     function targetsForWeapon(w) {
       var r = weaponRange(w);
       if (r <= 0) return [];
@@ -2780,7 +3096,9 @@
         if (unitEdgeInches(unit, other) > r) return false;
         if (E.isEngaged(other, battle)) return false; // cible non engagée (11e)
         return T.lineOfSight(from, p, terrainOf(), {}).visible;
-      }).sort(function (a, b) { return unitEdgeInches(unit, a) - unitEdgeInches(unit, b); });
+      }).map(function (other) { return { other: other, score: libelleCible(other) }; })
+        .sort(function (a, b) { return b.score - a.score; })
+        .map(function (x) { return x.other; });
     }
     // Choisir la première arme (plus longue portée d'abord) ayant une cible réelle.
     var ordered = ranged.slice().sort(function (a, b) { return weaponRange(b) - weaponRange(a); });
@@ -2830,11 +3148,13 @@
       unit.turn.moved = true; unit.turn.action = 'charge';
       var stopDist = Math.max(0, d - 1.5);
       var usedCharge = moveChargeToward(unit, target.pos, Math.min(stopDist, total), battle, unitIsFlying(unit)) || 0;
+      var extraCharge = 0;
       if (unitEdgeInches(unit, target) > E.RULES.engagementHorizontal) {
         var remainingCharge = Math.max(0, total - usedCharge);
         var need = Math.max(0, unitEdgeInches(unit, target) - (E.RULES.engagementHorizontal - 0.5));
-        if (remainingCharge > 0.001 && need > 0.001) moveChargeToward(unit, target.pos, Math.min(need, remainingCharge), battle, unitIsFlying(unit));
+        if (remainingCharge > 0.001 && need > 0.001) extraCharge = moveChargeToward(unit, target.pos, Math.min(need, remainingCharge), battle, unitIsFlying(unit)) || 0;
       }
+      unit.turn.movedInches = (unit.turn.movedInches || 0) + (usedCharge || 0) + extraCharge;
       if (unitEdgeInches(unit, target) <= E.RULES.engagementHorizontal) {
         unit.turn.charged = true;
         logEvent(battle, uName(unit) + ' réussit sa charge.');
@@ -2996,6 +3316,17 @@
       var hiveTxt = 'Menace Ruche: ' + (hive.threatLevel || 0) + '/10' + ((hive.adaptations && hive.adaptations.length) ? ' · Adaptation: ' + hive.adaptations[hive.adaptations.length - 1] : '');
       if (hive.mutations && hive.mutations.length) hiveTxt += ' · Mutation: ' + hive.mutations.join('; ');
       if (hive.reinforcements && hive.reinforcements.length) hiveTxt += ' · Renforts: ' + hive.reinforcements.map(function (r) { return (r.count || 1) + '× ' + (r.datasheetId || '?'); }).join(', ');
+      if (hive.learned && hive.learned.tyrKillsByDatasheet) {
+        var topLearnedId = null, topLearnedN = 0;
+        Object.keys(hive.learned.tyrKillsByDatasheet).forEach(function (lid) {
+          var ln = Number(hive.learned.tyrKillsByDatasheet[lid]) || 0;
+          if (ln > topLearnedN) { topLearnedN = ln; topLearnedId = lid; }
+        });
+        if (topLearnedId) {
+          var topLearnedDs = getDatasheet(topLearnedId);
+          hiveTxt += ' · Ruche a observé : ' + (topLearnedDs ? officialUnitName(topLearnedDs.name) : topLearnedId) + ' (×' + topLearnedN + ' destructions, prioritaire pour ses tirs)';
+        }
+      }
       campCard.appendChild(el('p', { className: 'small muted', text: hiveTxt }));
       var mList = el('div', { className: 'mission-list' });
       missions.forEach(function (m) {
@@ -3277,6 +3608,17 @@
     }
     window.refreshSetupPoints = refreshPoints;
     config.appendChild(pointsLine);
+    if (state.campaign && state.campaign.hive && state.campaign.hive.learned && state.campaign.hive.learned.tyrKillsByDatasheet) {
+      var learnedTopId = null, learnedTopN = 0;
+      Object.keys(state.campaign.hive.learned.tyrKillsByDatasheet).forEach(function (lid) {
+        var ln2 = Number(state.campaign.hive.learned.tyrKillsByDatasheet[lid]) || 0;
+        if (ln2 > learnedTopN) { learnedTopN = ln2; learnedTopId = lid; }
+      });
+      if (learnedTopId) {
+        var learnedDs = getDatasheet(learnedTopId);
+        config.appendChild(el('div', { className: 'small muted', text: 'Intelligence de la Ruche : elle a observé ' + (learnedDs ? officialUnitName(learnedDs.name) : learnedTopId) + ' (×' + learnedTopN + ' destructions) — ses priorités de tir s\'en souviendront (jamais les dés).' }));
+      }
+    }
     setTimeout(function () {
       if (window.refreshDetachmentSummaries) window.refreshDetachmentSummaries();
       refreshPoints();
@@ -3788,7 +4130,8 @@
 
       function renderUnit(ds) {
         var sel = getSel(ds.id);
-        var row = el('div', { className: 'choice choice-block' });
+        var row = el('div', { className: 'choice-block' });
+        row.dataset.datasheetId = String(ds.id);
         var head = el('label', { className: 'choice' });
         var cb = el('input', { type: 'checkbox' });
         cb.checked = !!sel.on;
@@ -3818,13 +4161,30 @@
           var maxCopies = maxCopiesFor(ds);
           var countWrap = el('div', { className: 'field' });
           countWrap.appendChild(el('label', { className: 'field-label', text: 'Nombre d\'exemplaires (instances)' }));
-          var countInput = el('input', { type: 'number', className: 'input', min: '1', max: String(maxCopies), value: String(sel.count || 1) });
+          var countInput = el('input', { type: 'number', className: 'input input-count', min: '1', max: String(maxCopies), value: String(sel.count || 1) });
+          function commitCount(v, restoreFocus) {
+            sel.count = clampCountForDs(ds, v);
+            padArrays(sel, ds.id); syncLegacy(sel);
+            renderList();
+            if (window.refreshSetupPoints) window.refreshSetupPoints();
+            if (restoreFocus) {
+              var freshCount = list.querySelector('[data-datasheet-id="' + ds.id + '"] input[type="number"]');
+              if (freshCount) {
+                freshCount.focus();
+                try { var caret = String(freshCount.value).length; freshCount.setSelectionRange(caret, caret); } catch (e) { /* champ nombre : sélection non supportée */ }
+              }
+            }
+          }
           countInput.addEventListener('input', function () {
             var v = parseInt(countInput.value, 10);
-            if (isFinite(v) && v >= 1) { sel.count = Math.min(maxCopies, v); padArrays(sel, ds.id); syncLegacy(sel); }
+            if (isFinite(v) && v >= 1) commitCount(v, true);
           });
-          countInput.addEventListener('change', function () { sel.count = clampCountForDs(ds, countInput.value); padArrays(sel, ds.id); syncLegacy(sel); renderList(); if (window.refreshSetupPoints) window.refreshSetupPoints(); });
-          countWrap.appendChild(countInput);
+          countInput.addEventListener('change', function () { commitCount(countInput.value, false); });
+          var stepper = el('div', { className: 'count-stepper' });
+          stepper.appendChild(btn('−', { className: 'small-btn', title: 'Retirer un exemplaire', onClick: function () { commitCount((sel.count || 1) - 1, false); } }));
+          stepper.appendChild(countInput);
+          stepper.appendChild(btn('+', { className: 'small-btn', title: 'Ajouter un exemplaire', onClick: function () { commitCount((sel.count || 1) + 1, false); } }));
+          countWrap.appendChild(stepper);
           details.appendChild(countWrap);
 
           // Options par instance : nom propre, rattachement (Leader/Support 11e), amélioration.
@@ -3835,7 +4195,7 @@
           for (var instIdx = 0; instIdx < instanceCount; instIdx += 1) {
             (function (i) {
               var instBox = el('div', { className: 'instance-options' });
-              if (instanceCount > 1) instBox.appendChild(el('div', { className: 'small muted', text: 'Exemplaire ' + (i + 1) }));
+              if (instanceCount > 1) instBox.appendChild(el('div', { className: 'instance-title', text: 'Exemplaire ' + (i + 1) }));
               var nameWrap = el('div', { className: 'field' });
               nameWrap.appendChild(el('label', { className: 'field-label', text: 'Nom de l\'unité (vide = nom officiel)' }));
               var nameInput = el('input', { type: 'text', className: 'input', placeholder: 'Nom officiel : ' + officialUnitName(ds.name), value: sel.customNames[i] || '' });
@@ -5246,6 +5606,10 @@
     (b.log || []).slice(0, 50).forEach(function (entry) {
       var row = el('div', { className: 'log-entry' }, [el('span', { className: 'log-time', text: entry.t }), el('span', { className: 'log-text', text: entry.text })]);
       var cands = entry.meta && Array.isArray(entry.meta.candidates) ? entry.meta.candidates : null;
+      var metaIntent = entry.meta && entry.meta.intent ? (typeof entry.meta.intent === 'object' ? entry.meta.intent.kind : entry.meta.intent) : null;
+      if (metaIntent || (entry.meta && entry.meta.destLabel)) {
+        row.appendChild(el('div', { className: 'small muted', text: 'Intention IA : ' + (metaIntent || 'mouvement') + ((entry.meta && entry.meta.destLabel) ? ' → ' + entry.meta.destLabel : '') + ((entry.meta && entry.meta.group) ? ' · groupe ' + entry.meta.group : '') }));
+      }
       if (cands && cands.length) {
         var det = el('details', { className: 'log-reasoning' });
         det.appendChild(el('summary', { className: 'small muted', text: 'Raisonnement IA' }));

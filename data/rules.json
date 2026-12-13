@@ -9,7 +9,7 @@
     "license": "Wahapedia snapshot; see PROVENANCE. Offline.",
     "attribution": "Données Wahapedia (wh40k11ed). Règles officielles 11e. Flame Bearers = proxys du chapitre.",
     "generatedAt": "1970-01-01T00:00:00.000Z",
-    "hashSha256": "de3c6daa01d1a4de2ef022f2b6380edb4c7e5e7400cec988e7002ce82bb96a76",
+    "hashSha256": "551f79b18fd85555862dfceabf730a7f4c240b89f0e9255be8d15d9bebc378e7",
     "countedFiles": 17,
     "factions": [
       "SM",
@@ -13376,11 +13376,11 @@
       ],
       "composition": "1-2 Carnifexes",
       "ai": {
-        "id": "tyr-monster",
-        "name": "Monstre (MONSTER)",
+        "id": "tyr-carnifex-mixed",
+        "name": "Carnifex polyvalent (CARNIFEX-MIXED)",
         "priority": [
-          "Destruction : avance vers la menace la plus grande et charge.",
-          "Profil : MONSTER"
+          "Carnifex polyvalent : choisit tir ou assaut selon l'équipement et la situation.",
+          "Profil : CARNIFEX-MIXED"
         ],
         "notes": "Profil comportemental déduit des mots-clés Wahapedia (niveau Normal)."
       },
@@ -13491,11 +13491,11 @@
       ],
       "composition": "1 Deathleaper – <span class=\"kwb\">EPIC</span> <span class=\"kwb\">HERO</span>",
       "ai": {
-        "id": "tyr-ambush",
-        "name": "Embuscade (AMBUSH)",
+        "id": "tyr-deathleaper",
+        "name": "Terreur des personnages (DEATHLEAPER)",
         "priority": [
-          "Traque : cible l'ennemi isolé le plus fragile, profite du couvert.",
-          "Profil : AMBUSH"
+          "Terreur : traque les personnages de commandement et les unités de soutien, menace permanente sur l'arrière-garde.",
+          "Profil : DEATHLEAPER"
         ],
         "notes": "Profil comportemental déduit des mots-clés Wahapedia (niveau Normal)."
       },
@@ -13873,11 +13873,11 @@
       ],
       "composition": "5-10 Genestealers",
       "ai": {
-        "id": "tyr-ambush",
-        "name": "Embuscade (AMBUSH)",
+        "id": "tyr-genestealer",
+        "name": "Embuscade chasseuse (GENESTEALER)",
         "priority": [
-          "Traque : cible l'ennemi isolé le plus fragile, profite du couvert.",
-          "Profil : AMBUSH"
+          "Embuscade : contourne par les décors, chasse les unités isolées, de soutien et les personnages.",
+          "Profil : GENESTEALER"
         ],
         "notes": "Profil comportemental déduit des mots-clés Wahapedia (niveau Normal)."
       },
@@ -14873,11 +14873,11 @@
       ],
       "composition": "10-20 Hormagaunts",
       "ai": {
-        "id": "tyr-swarm",
-        "name": "Essaim (SWARM)",
+        "id": "tyr-hormagaunt",
+        "name": "Assaut rapide (HORMAGAUNT)",
         "priority": [
-          "Assaut rapide : charge l'ennemi le plus proche, presse les objectifs.",
-          "Profil : SWARM"
+          "Assaut et conquête rapide : fonce vers les objectifs neutres ou ennemis et prépare les charges.",
+          "Profil : HORMAGAUNT"
         ],
         "notes": "Profil comportemental déduit des mots-clés Wahapedia (niveau Normal)."
       },
@@ -15130,11 +15130,11 @@
       ],
       "composition": "1 Lictor",
       "ai": {
-        "id": "tyr-ambush",
-        "name": "Embuscade (AMBUSH)",
+        "id": "tyr-lictor",
+        "name": "Infiltration (LICTOR)",
         "priority": [
-          "Traque : cible l'ennemi isolé le plus fragile, profite du couvert.",
-          "Profil : AMBUSH"
+          "Infiltration : contourne les lignes, menace personnages isolés et arrière-garde sans attendre de cible à portée.",
+          "Profil : LICTOR"
         ],
         "notes": "Profil comportemental déduit des mots-clés Wahapedia (niveau Normal)."
       },
@@ -15355,11 +15355,11 @@
       ],
       "composition": "1 Maleceptor",
       "ai": {
-        "id": "tyr-synapse",
-        "name": "Synapse (SYNAPSE)",
+        "id": "tyr-maleceptor",
+        "name": "Contrôle de zone (MALECEPTOR)",
         "priority": [
-          "Relais neurologique : reste à moins de 6\" de ses troupes, tire et soutient.",
-          "Profil : SYNAPSE"
+          "Contrôle de zone : progresse vers le centre et les concentrations ennemies, conteste les objectifs.",
+          "Profil : MALECEPTOR"
         ],
         "notes": "Profil comportemental déduit des mots-clés Wahapedia (niveau Normal)."
       },
@@ -15745,11 +15745,11 @@
       ],
       "composition": "1 Neurolictor",
       "ai": {
-        "id": "tyr-synapse",
-        "name": "Synapse (SYNAPSE)",
+        "id": "tyr-neurolictor",
+        "name": "Perturbation (NEUROLICTOR)",
         "priority": [
-          "Relais neurologique : reste à moins de 6\" de ses troupes, tire et soutient.",
-          "Profil : SYNAPSE"
+          "Perturbation : se rapproche des concentrations ennemies et prépare les attaques des autres organismes.",
+          "Profil : NEUROLICTOR"
         ],
         "notes": "Profil comportemental déduit des mots-clés Wahapedia (niveau Normal)."
       },
@@ -15873,11 +15873,11 @@
       ],
       "composition": "1 Neurotyrant",
       "ai": {
-        "id": "tyr-flyer",
-        "name": "Ailé (FLYER)",
+        "id": "tyr-neurotyrant",
+        "name": "Centre synaptique (NEUROTYRANT)",
         "priority": [
-          "Vol : ignore le terrain pour le mouvement, flanque et tire.",
-          "Profil : FLYER"
+          "Centre de commandement synaptique : maintient la cohésion des groupes qui avancent et réagit à la perte d'un relais.",
+          "Profil : NEUROTYRANT"
         ],
         "notes": "Profil comportemental déduit des mots-clés Wahapedia (niveau Normal)."
       },
@@ -16003,11 +16003,11 @@
       ],
       "composition": "1 Norn Assimilator",
       "ai": {
-        "id": "tyr-synapse",
-        "name": "Synapse (SYNAPSE)",
+        "id": "tyr-norn-assimilator",
+        "name": "Chasseur de menaces majeures (NORN-ASSIMILATOR)",
         "priority": [
-          "Relais neurologique : reste à moins de 6\" de ses troupes, tire et soutient.",
-          "Profil : SYNAPSE"
+          "Prédateur : traque directement véhicules, monstres et personnages importants, ignore les petites proies.",
+          "Profil : NORN-ASSIMILATOR"
         ],
         "notes": "Profil comportemental déduit des mots-clés Wahapedia (niveau Normal)."
       },
@@ -16160,11 +16160,11 @@
       ],
       "composition": "1 Norn Emissary",
       "ai": {
-        "id": "tyr-synapse",
-        "name": "Synapse (SYNAPSE)",
+        "id": "tyr-norn-emissary",
+        "name": "Gardien d'objectif (NORN-EMISSARY)",
         "priority": [
-          "Relais neurologique : reste à moins de 6\" de ses troupes, tire et soutient.",
-          "Profil : SYNAPSE"
+          "Gardien : progresse vers son objectif assigné, s'y installe durablement et intercepte ce qui le menace.",
+          "Profil : NORN-EMISSARY"
         ],
         "notes": "Profil comportemental déduit des mots-clés Wahapedia (niveau Normal)."
       },
@@ -16266,11 +16266,11 @@
       ],
       "composition": "1 Old One Eye – <span class=\"kwb\">EPIC</span> <span class=\"kwb\">HERO</span>",
       "ai": {
-        "id": "tyr-monster",
-        "name": "Monstre (MONSTER)",
+        "id": "tyr-carnifex-melee",
+        "name": "Carnifex d'assaut (CARNIFEX-MELEE)",
         "priority": [
-          "Destruction : avance vers la menace la plus grande et charge.",
-          "Profil : MONSTER"
+          "Carnifex de corps à corps : recherche charges et combats contre véhicules, monstres et défenseurs.",
+          "Profil : CARNIFEX-MELEE"
         ],
         "notes": "Profil comportemental déduit des mots-clés Wahapedia (niveau Normal)."
       },
@@ -16918,11 +16918,11 @@
       ],
       "composition": "1 Screamer-Killer",
       "ai": {
-        "id": "tyr-monster",
-        "name": "Monstre (MONSTER)",
+        "id": "tyr-screamerkiller",
+        "name": "Percée (SCREAMER-KILLER)",
         "priority": [
-          "Destruction : avance vers la menace la plus grande et charge.",
-          "Profil : MONSTER"
+          "Percée : fonce sur le flanc ou le centre choisi, brise les lignes et les défenseurs d'objectifs.",
+          "Profil : SCREAMERKILLER"
         ],
         "notes": "Profil comportemental déduit des mots-clés Wahapedia (niveau Normal)."
       },
@@ -17497,11 +17497,11 @@
       ],
       "composition": "10-20 Termagants",
       "ai": {
-        "id": "tyr-gun",
-        "name": "Tir (GUN)",
+        "id": "tyr-termagant",
+        "name": "Tireur-occupant (TERMAGANT)",
         "priority": [
-          "Harcellement : cherche portée et ligne de vue, reste à distance, prend l'objectif.",
-          "Profil : GUN"
+          "Occupation : avance vers les objectifs assignés, sature et tient le terrain, protège les organismes importants.",
+          "Profil : TERMAGANT"
         ],
         "notes": "Profil comportemental déduit des mots-clés Wahapedia (niveau Normal)."
       },
@@ -17883,11 +17883,11 @@
       ],
       "composition": "1 Swarmlord – <span class=\"kwb\">EPIC</span> <span class=\"kwb\">HERO</span>",
       "ai": {
-        "id": "tyr-synapse",
-        "name": "Synapse (SYNAPSE)",
+        "id": "tyr-swarmlord",
+        "name": "Commandant de la Ruche (SWARMLORD)",
         "priority": [
-          "Relais neurologique : reste à moins de 6\" de ses troupes, tire et soutient.",
-          "Profil : SYNAPSE"
+          "Commandant suprême : coordonne les groupes, concentre les attaques et intervient sur les combats décisifs.",
+          "Profil : SWARMLORD"
         ],
         "notes": "Profil comportemental déduit des mots-clés Wahapedia (niveau Normal)."
       },
@@ -18082,11 +18082,11 @@
       ],
       "composition": "1 Trygon",
       "ai": {
-        "id": "tyr-monster",
-        "name": "Monstre (MONSTER)",
+        "id": "tyr-trygon",
+        "name": "Embuscade souterraine (TRYGON)",
         "priority": [
-          "Destruction : avance vers la menace la plus grande et charge.",
-          "Profil : MONSTER"
+          "Embuscade souterraine : perce les lignes arrière, menace objectifs peu défendus et unités isolées.",
+          "Profil : TRYGON"
         ],
         "notes": "Profil comportemental déduit des mots-clés Wahapedia (niveau Normal)."
       },
@@ -18713,11 +18713,11 @@
       ],
       "composition": "1 Tyrannofex",
       "ai": {
-        "id": "tyr-monster",
-        "name": "Monstre (MONSTER)",
+        "id": "tyr-tyrannofex",
+        "name": "Artillerie lourde (TYRANNOFEX)",
         "priority": [
-          "Destruction : avance vers la menace la plus grande et charge.",
-          "Profil : MONSTER"
+          "Artillerie lourde : recherche des positions de tir contre véhicules, monstres et dreadnoughts.",
+          "Profil : TYRANNOFEX"
         ],
         "notes": "Profil comportemental déduit des mots-clés Wahapedia (niveau Normal)."
       },
@@ -19006,11 +19006,11 @@
       ],
       "composition": "3-6 Von Ryan’s Leapers",
       "ai": {
-        "id": "tyr-ambush",
-        "name": "Embuscade (AMBUSH)",
+        "id": "tyr-genestealer",
+        "name": "Embuscade chasseuse (GENESTEALER)",
         "priority": [
-          "Traque : cible l'ennemi isolé le plus fragile, profite du couvert.",
-          "Profil : AMBUSH"
+          "Embuscade : contourne par les décors, chasse les unités isolées, de soutien et les personnages.",
+          "Profil : GENESTEALER"
         ],
         "notes": "Profil comportemental déduit des mots-clés Wahapedia (niveau Normal)."
       },
@@ -19408,11 +19408,11 @@
       ],
       "composition": "1 Neurothrope 2-5 Zoanthropes",
       "ai": {
-        "id": "tyr-flyer",
-        "name": "Ailé (FLYER)",
+        "id": "tyr-zoanthrope",
+        "name": "Artillerie psychique (ZOANTHROPE)",
         "priority": [
-          "Vol : ignore le terrain pour le mouvement, flanque et tire.",
-          "Profil : FLYER"
+          "Artillerie psychique : cherche des positions de tir contre monstres, véhicules et cibles lourdes.",
+          "Profil : ZOANTHROPE"
         ],
         "notes": "Profil comportemental déduit des mots-clés Wahapedia (niveau Normal)."
       },

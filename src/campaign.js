@@ -156,6 +156,7 @@
    */
   function ensureHive(camp) {
     if (!camp.hive || typeof camp.hive !== 'object') camp.hive = { threatLevel: 0, adaptations: [], losses: 0, survivors: 0, reinforcements: [], mutations: [], history: [] };
+    if (!camp.hive.learned || typeof camp.hive.learned !== 'object') camp.hive.learned = { smKillsByDatasheet: {}, tyrKillsByDatasheet: {}, missions: 0 };
     camp.hive.threatLevel = Math.max(0, Math.min(10, Number(camp.hive.threatLevel) || 0));
     if (!Array.isArray(camp.hive.adaptations)) camp.hive.adaptations = [];
     if (!Array.isArray(camp.hive.history)) camp.hive.history = [];
@@ -293,6 +294,19 @@
         if (existing) existing.count = (Number(existing.count) || 1) + 1;
         else hive.reinforcements.push({ datasheetId: u.datasheetId, count: 1 });
       }
+    });
+    // Apprentissage observé entre missions (visible, explicable, jamais de dés modifiés) :
+    // smKillsByDatasheet = fiches TYRANIDES détruites (clé = fiche tyranide) ;
+    // tyrKillsByDatasheet = fiches SM détruites (clé = fiche SM) — les consommateurs lisent la seconde pour les cibles SM.
+    hive.learned = (hive.learned && typeof hive.learned === 'object') ? hive.learned : { smKillsByDatasheet: {}, tyrKillsByDatasheet: {}, missions: 0 };
+    hive.learned.smKillsByDatasheet = hive.learned.smKillsByDatasheet || {};
+    hive.learned.tyrKillsByDatasheet = hive.learned.tyrKillsByDatasheet || {};
+    hive.learned.missions = (Number(hive.learned.missions) || 0) + 1;
+    tyrUnits.forEach(function (u) {
+      if (!(Number(u.woundsRemaining) > 0)) hive.learned.smKillsByDatasheet[u.datasheetId] = (Number(hive.learned.smKillsByDatasheet[u.datasheetId]) || 0) + 1;
+    });
+    smUnits.forEach(function (u) {
+      if (!(Number(u.woundsRemaining) > 0)) hive.learned.tyrKillsByDatasheet[u.datasheetId] = (Number(hive.learned.tyrKillsByDatasheet[u.datasheetId]) || 0) + 1;
     });
     hive.history.push({ missionId: missionId, outcome: outcome, round: battle.round, threatLevel: hive.threatLevel, adaptation: adaptation, mutations: hive.mutations.slice(), at: Date.now() });
     if (hive.history.length > 20) hive.history = hive.history.slice(hive.history.length - 20);

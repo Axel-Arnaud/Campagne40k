@@ -38,12 +38,19 @@ conserve la progression de campagne.
   finale ne peut pas être dans un obstacle bloquant.
 - **Touts les dés du joueur sont manuels** (touche, blessure, sauvegarde, avance, charge, battleshock) ;
   dés adverses + **sauvegardes Tyranides automatiques** ; IA tyranide déterministe.
-- **IA tyranide par unité** : profils **SWARM / GUN / SYNAPSE / MONSTER / FLYER / SPORE / AMBUSH / SUPPORT**
-  (déduits des mots-clés Wahapedia, aucun id de datasheet codé en dur), contournement des obstacles,
-  comparaison de plusieurs actions (tir, charge avec probabilité 2D6 exacte, objectif, avance, tenue),
-  synergie Synapse, explications dans le journal, **4 difficultés** (Facile / Standard / Difficile /
-  Ruche implacable) qui n'affectent que les décisions, **jamais les dés**. Les Tyranides sont contrôlées
-  par l'app : **pas de détachement Tyranide à choisir** au setup.
+- **IA tyranide collective (Ruche)** : à chaque phase, `planHive()` analyse le champ de bataille
+  (état/valeur des objectifs, menaces, unités isolées, synapse, réserves) et répartit les forces par
+  rôle dans des groupes tactiques (assaut, défense, infiltration, soutien), avec **intentions
+  persistantes** entre les tours. Chaque organisme a son profil nommé (Termagants occupants,
+  Hormagaunts d'assaut, Genestealers/Lictor/Deathleaper infiltrateurs, Neurotyrant centre synaptique,
+  Zoanthropes/Tyrannofex artillerie, Norn Emissary gardien, Swarmlord commandant…) déduit par
+  nom/mots-clés/armes. Hors portée de tir et de charge, l'unité choisit une **destination tactique**
+  (objectif assigné, position de tir, ralliement synapse, embuscade) — audit anti-immobilisme en fin
+  d'activation : aucune unité capable de bouger ne reste inactive sans raison journalisée. La Ruche
+  **apprend d'une mission à l'autre** quelles unités Flame Bearers détruisent ses organismes
+  (visible sur la carte campagne et dans le setup, priorités de tir ajustées, jamais les dés).
+  **4 difficultés** (Facile / Standard / Difficile / Ruche implacable) règlent la profondeur du plan,
+  jamais les dés. Les Tyranides sont contrôlées par l'app : **pas de détachement Tyranide à choisir**.
 - **Non-superposition Tyranides** : séparation des bases (`modelPositions` + `modelsOverlap`),
   placement initial, réserves, mouvements, charges et fallback `repairTyranidSeparation` ;
   `Fly` ne dispense pas de finir sur une case/modèle libre ; `blockedPoints` enrichit A* ;
@@ -55,7 +62,9 @@ conserve la progression de campagne.
   options d'armes, **budget de points réglable** (500/1000/1500/2000 + variantes), initiative,
   **plusieurs exemplaires d'une même datasheet** (instances distinctes plafonnées selon la taille de
   bataille — Incursion 2 / Strike Force 3, Epic Hero 1 — avec **renommage par exemplaire** dans le
-  sélecteur d'armée, propagé à la bataille et au pool de campagne).
+  sélecteur d'armée, propagé à la bataille et au pool de campagne). Le compteur d'exemplaires
+  (stepper −/+ et saisie) met à jour les champs de renommage en direct, sans quitter le champ ;
+  chaque exemplaire est une carte pleine largeur lisible même en petite fenêtre.
 - Distances de règles **socle-à-socle** (engagement, portée de tir, charge, synapse) via les socles réellement placés ; les déplacements restent mesurés centre à centre.
 - Progression **Hive Fleet** visible : menace 0-10, adaptations, mutations, pertes/survivants, renforts, historique.
 - Journal d'actions, sauvegarde/reprise locale (`ffh-mind.battle.v5` migrée en interne v6, campagne `ffh-mind.campaign.v1` migrée en v2 : erreurs de stockage visibles, export/import JSON, backups et restauration).
@@ -83,8 +92,8 @@ tools/build.mjs   — assemble index.html + CSP 3 hashes + PWA (sw.js, manifest,
 node tools\build.mjs            # rebuild index.html, sw.js, manifest, icônes (déterministe)
 node tools\refresh.mjs --selftest
 node tools\refresh.mjs           # régénère data/rules.json + rebind overrides (réseau)
-node tools\verify.mjs           # 110 checks (données, structure, CSP, offline, déterminisme)
-tools\run-dom-tests.cmd         # 29 tests jsdom (jsdom dans %TEMP%\opencode\node_modules)
+node tools\verify.mjs           # 112 checks (données, structure, CSP, offline, déterminisme)
+tools\run-dom-tests.cmd         # 31 tests jsdom (jsdom dans %TEMP%\opencode\node_modules)
 ```
 
 ## Fichiers générés

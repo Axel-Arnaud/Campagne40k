@@ -221,9 +221,18 @@ p { margin: 8px 0; }
   margin-bottom: 6px;
   cursor: pointer;
 }
-.choice input { margin-top: 4px; accent-color: var(--accent); width: 20px; height: 20px; flex: none; }
+.choice input[type="checkbox"] { margin-top: 4px; accent-color: var(--accent); width: 20px; height: 20px; flex: none; }
 .choice-inline { display: inline-flex; align-items: center; gap: 6px; min-height: var(--tap); cursor: pointer; }
 .choice-inline input { accent-color: var(--accent); width: 18px; height: 18px; }
+/* Builder prÃ©-bataille : carte d'unitÃ© pleine largeur, options lisibles en petite fenÃªtre */
+.choice-block { border: 1px solid var(--line); border-radius: 10px; background: var(--bg-2); padding: 10px; margin-bottom: 10px; min-width: 0; }
+.choice-block > .choice { margin-bottom: 0; }
+.unit-options { margin-top: 6px; min-width: 0; }
+.instance-options { background: var(--card-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin: 8px 0; min-width: 0; }
+.instance-title { font-weight: 700; font-size: 13px; color: var(--text); margin-bottom: 4px; }
+.input-count { width: 120px; max-width: 100%; }
+.count-stepper { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.count-stepper .input-count { flex: 1 1 90px; width: auto; }
 
 .roster-box { margin: 10px 0; }
 .error { color: var(--danger); min-height: 1.2em; margin: 8px 0; font-size: 14px; }
@@ -254,7 +263,7 @@ p { margin: 8px 0; }
 .marker-unit.marker-tyr { background: transparent; color: #a855f7; }
 .marker-unit.draggable { border-color: #f0b429; }
 .marker-unit.selected-marker { border-color: #ffe08a; box-shadow: 0 0 0 2px rgba(255,224,138,0.35); }
-/* Icône indicative petite, décalée hors socle ; pas une figurine, ne masque pas les socles. */
+/* IcÃ´ne indicative petite, dÃ©calÃ©e hors socle ; pas une figurine, ne masque pas les socles. */
 .unit-icon { position: absolute; left: 50%; top: 50%; width: 22px; height: 22px; min-width: 22px; min-height: 22px; display: flex; align-items: center; justify-content: center; border-radius: 999px; border: 1px solid rgba(11,15,20,0.65); background: rgba(11,15,20,0.72); box-shadow: 0 1px 4px rgba(0,0,0,0.5); font-size: 12px; line-height: 1; pointer-events: auto; transform: translate(-50%, -50%) translate(var(--icon-dx, 0px), var(--icon-dy, 0px)); z-index: 3; }
 .marker-sm .unit-icon { color: #ffffff; }
 .marker-tyr .unit-icon { color: #a855f7; }
@@ -459,11 +468,11 @@ p { margin: 8px 0; }
 .sm-units .unit-summary { color: #6aa9ff; }
 .tyr-units .unit-summary { color: #e6a14a; }
 
-/* sélection map : .marker est pointer-events:none, mais les unités doivent recevoir les clics */
+/* sÃ©lection map : .marker est pointer-events:none, mais les unitÃ©s doivent recevoir les clics */
 .marker-unit { pointer-events: auto; cursor: pointer; }
 .marker-unit.selected-marker { cursor: pointer; }
 
-/* Sections d'unité : petite flèche native + côte à côte */
+/* Sections d'unitÃ© : petite flÃ¨che native + cÃ´te Ã  cÃ´te */
 .unit-list-section { min-width: 0; }
 .unit-list-title { cursor: pointer; font-weight: 700; list-style-position: inside; }
 .unit-list-title::-webkit-details-marker { display: inline-block; }

@@ -112,6 +112,41 @@ ${app}`;
       return d.profile === 'GUN' && d.kind === 'advance' && isFinite(d.score);
     } catch { return false; }
   })());
+  ok('hive plan allocates forces across objectives (no passive units)', (() => {
+    try {
+      const A = require(path.join(ROOT, 'src', 'ai.js'));
+      const plan = A.planHive({
+        difficulty: 'normal', round: 1, roundsTotal: 5,
+        units: [
+          { id: 't1', side: 'TYR', profile: 'TERMAGANT', x: 10, y: 5 },
+          { id: 'h1', side: 'TYR', profile: 'HORMAGAUNT', x: 12, y: 5 },
+          { id: 'h2', side: 'TYR', profile: 'HORMAGAUNT', x: 30, y: 5 }
+        ],
+        objectives: [
+          { id: 'o1', name: 'Arriere', x: 10, y: 8, holder: 'TYR', smNear: 0, tyrNear: 1, smNearest: 20, accessible: true },
+          { id: 'o2', name: 'Centre', x: 22, y: 15, holder: null, smNear: 0, tyrNear: 0, smNearest: 9, accessible: true },
+          { id: 'o3', name: 'Flanc', x: 34, y: 15, holder: 'SM', smNear: 5, tyrNear: 0, smNearest: 2, accessible: true }
+        ]
+      });
+      const assigned = Object.keys(plan.assignments).length;
+      const distinctTargets = new Set([plan.assignments.h1 && plan.assignments.h1.objectiveId, plan.assignments.h2 && plan.assignments.h2.objectiveId].filter(Boolean));
+      return assigned === 3 && plan.assignments.t1 && plan.assignments.t1.objectiveId === 'o1' && distinctTargets.size === 2;
+    } catch { return false; }
+  })());
+  ok('named profile decides proactive move without enemy in range', (() => {
+    try {
+      const A = require(path.join(ROOT, 'src', 'ai.js'));
+      const dec = A.decide({
+        unit: { id: 'lic1', x: 4, y: 5, side: 'TYR' }, profile: 'LICTOR', move: 8,
+        canShoot: false, canCharge: true, canAdvance: true, table: { w: 44, h: 30 }, terrain: [],
+        intent: { intent: 'ambush', targetId: 'smchar', group: 'infiltration' },
+        enemies: [{ id: 'smchar', name: 'Capitaine', x: 34, y: 20, hasLoS: false, inRange: false, dist: 33, wounds: 6, value: 60, isCharacter: true, isolated: true, range: 12 }],
+        objectives: [{ id: 'o2', name: 'Centre', x: 22, y: 15, holder: null, dist: 20, value: 28 }],
+        rand: () => 0.99, difficulty: 'normal'
+      });
+      return (dec.kind === 'move-intent' || dec.kind === 'advance') && dec.intent && dec.intent.kind === 'ambush';
+    } catch { return false; }
+  })());
   ok('overrides leaders include Leader and Support mappings', (() => {
     const byId = new Map((rules.datasheets || []).map((d) => [String(d.id), d]));
     const leaders = (overrides.leaders || []);

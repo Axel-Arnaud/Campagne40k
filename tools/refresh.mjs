@@ -422,7 +422,9 @@ async function main() {
     if (sampleLeaders.length !== 2 || !sampleLeaders.some((m) => m.leaderId === '0001' && m.attachedId === '0002') || !sampleLeaders.some((m) => m.leaderId === '0003' && m.attachedId === '0004')) throw new Error('LEADER+SUPPORT extraction failed');
     const missionsDoc = JSON.parse(await readFile(path.join(ROOT, 'data', 'missions.json'), 'utf8'));
     if (!Array.isArray(missionsDoc.missions) || missionsDoc.missions.length !== 6) throw new Error('missions.json: 6 missions attendues');
-    if (AI.profileFor({ name: 'Hormagaunts', role: 'Battleline', keywords: ['Tyranids', 'Infantry'], weapons: [{ type: 'Melee' }] }) !== 'SWARM') throw new Error('AI.profileFor(Hormagaunts) != SWARM');
+    if (AI.profileFor({ name: 'Hormagaunts', role: 'Battleline', keywords: ['Tyranids', 'Infantry'], weapons: [{ type: 'Melee' }] }) !== 'HORMAGAUNT') throw new Error('AI.profileFor(Hormagaunts) != HORMAGAUNT');
+    if (AI.profileFor({ name: 'The Swarmlord', role: 'Character', keywords: ['Monster'], weapons: [{ type: 'Melee' }] }) !== 'SWARMLORD') throw new Error('AI.profileFor(Swarmlord) != SWARMLORD');
+    if (AI.planHive({ units: [], objectives: [], difficulty: 'normal' }).planName !== 'Progression générale') throw new Error('AI.planHive empty world failed');
     const kwTest = extractWeaponKeywords({ name: 'X', description: 'ASSAULT, LETHAL HITS, Devastating Wounds, Torrent' });
     if (kwTest.indexOf('assault') === -1 || kwTest.indexOf('lethal hits') === -1 || kwTest.indexOf('devastating wounds') === -1 || kwTest.indexOf('torrent') === -1) throw new Error('extractWeaponKeywords failed: ' + JSON.stringify(kwTest));
     console.log('refresh --selftest: OK');

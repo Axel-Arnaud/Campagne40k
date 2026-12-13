@@ -60,8 +60,136 @@
     },
     SUPPORT: {
       id: 'SUPPORT', name: 'Appui (SUPPORT)', aggression: 0.4, shootWeight: 1.4, chargeThreshold: 6, holdWeight: 0.85,
-      objectiveWeight: 1.3, prefer: 'hold', stayNearAllies: 8,
+      objectiveWeight: 1.3, prefer: 'hold', stayNearAllies: 8, risk: 0.35,
+      suit: { hold: 1.4, assault: 0.4, infiltrate: 0.2, support: 1.8, artillery: 1.0 },
       desc: 'Appui : tient l\'objectif et reste près des organismes amis.'
+    },
+    /* --- Profils nommés par organisme (intentions tactiques, jamais de règles inventées) --- */
+    TERMAGANT: {
+      id: 'TERMAGANT', name: 'Tireur-occupant (TERMAGANT)', aggression: 0.55, shootWeight: 1.6, chargeThreshold: 6, holdWeight: 0.5,
+      objectiveWeight: 1.5, prefer: 'ranged', risk: 0.45,
+      suit: { hold: 2, assault: 0.4, infiltrate: 0.3, support: 0.8, artillery: 0.3 },
+      prefs: { holder: 1.4, isolated: 1.2, character: 1.1 },
+      desc: 'Occupation : avance vers les objectifs assignés, sature et tient le terrain, protège les organismes importants.'
+    },
+    HORMAGAUNT: {
+      id: 'HORMAGAUNT', name: 'Assaut rapide (HORMAGAUNT)', aggression: 1.5, shootWeight: 0.3, chargeThreshold: 16, holdWeight: 0.1,
+      objectiveWeight: 1.3, prefer: 'nearest', risk: 0.8,
+      suit: { hold: 0.5, assault: 2, infiltrate: 0.8, support: 0.3, artillery: 0 },
+      prefs: { holder: 1.5, isolated: 1.3 },
+      desc: 'Assaut et conquête rapide : fonce vers les objectifs neutres ou ennemis et prépare les charges.'
+    },
+    GENESTEALER: {
+      id: 'GENESTEALER', name: 'Embuscade chasseuse (GENESTEALER)', aggression: 1.3, shootWeight: 0.5, chargeThreshold: 15, holdWeight: 0.2,
+      objectiveWeight: 1.0, prefer: 'isolated', risk: 0.65,
+      suit: { hold: 0.4, assault: 1.6, infiltrate: 2, support: 0.3, artillery: 0 },
+      prefs: { character: 1.5, support: 1.5, isolated: 1.6, holder: 1.2 },
+      desc: 'Embuscade : contourne par les décors, chasse les unités isolées, de soutien et les personnages.'
+    },
+    LICTOR: {
+      id: 'LICTOR', name: 'Infiltration (LICTOR)', aggression: 1.35, shootWeight: 0.6, chargeThreshold: 16, holdWeight: 0.25,
+      objectiveWeight: 0.7, prefer: 'isolated', risk: 0.6,
+      suit: { hold: 0.3, assault: 1.0, infiltrate: 2, support: 0.3, artillery: 0 },
+      prefs: { character: 1.7, support: 1.6, isolated: 1.7 },
+      desc: 'Infiltration : contourne les lignes, menace personnages isolés et arrière-garde sans attendre de cible à portée.'
+    },
+    DEATHLEAPER: {
+      id: 'DEATHLEAPER', name: 'Terreur des personnages (DEATHLEAPER)', aggression: 1.4, shootWeight: 0.7, chargeThreshold: 16, holdWeight: 0.25,
+      objectiveWeight: 0.6, prefer: 'isolated', risk: 0.6,
+      suit: { hold: 0.3, assault: 1.2, infiltrate: 2, support: 0.3, artillery: 0 },
+      prefs: { character: 2.0, support: 1.6, isolated: 1.5 },
+      desc: 'Terreur : traque les personnages de commandement et les unités de soutien, menace permanente sur l\'arrière-garde.'
+    },
+    NEUROLICTOR: {
+      id: 'NEUROLICTOR', name: 'Perturbation (NEUROLICTOR)', aggression: 1.0, shootWeight: 1.2, chargeThreshold: 10, holdWeight: 0.35,
+      objectiveWeight: 0.8, prefer: 'support', risk: 0.5,
+      suit: { hold: 0.6, assault: 0.8, infiltrate: 1.0, support: 2, artillery: 0.8 },
+      prefs: { character: 1.4, holder: 1.2 },
+      desc: 'Perturbation : se rapproche des concentrations ennemies et prépare les attaques des autres organismes.'
+    },
+    NEUROTYRANT: {
+      id: 'NEUROTYRANT', name: 'Centre synaptique (NEUROTYRANT)', aggression: 0.8, shootWeight: 1.6, chargeThreshold: 8, holdWeight: 0.6,
+      objectiveWeight: 0.9, prefer: 'support', stayNearAllies: 8, risk: 0.35, commander: true,
+      suit: { hold: 1.0, assault: 0.4, infiltrate: 0.2, support: 2, artillery: 1.0 },
+      prefs: { heavy: 1.3, character: 1.2, vehicle: 1.2, monster: 1.2 },
+      desc: 'Centre de commandement synaptique : maintient la cohésion des groupes qui avancent et réagit à la perte d\'un relais.'
+    },
+    ZOANTHROPE: {
+      id: 'ZOANTHROPE', name: 'Artillerie psychique (ZOANTHROPE)', aggression: 0.6, shootWeight: 2.0, chargeThreshold: 7, holdWeight: 0.55,
+      objectiveWeight: 0.8, prefer: 'ranged', stayNearAllies: 6, risk: 0.4,
+      suit: { hold: 0.5, assault: 0.3, infiltrate: 0.2, support: 1.5, artillery: 2 },
+      prefs: { monster: 1.6, vehicle: 1.6, heavy: 1.7, character: 1.3 },
+      desc: 'Artillerie psychique : cherche des positions de tir contre monstres, véhicules et cibles lourdes.'
+    },
+    MALECEPTOR: {
+      id: 'MALECEPTOR', name: 'Contrôle de zone (MALECEPTOR)', aggression: 1.2, shootWeight: 1.1, chargeThreshold: 12, holdWeight: 0.3,
+      objectiveWeight: 1.1, prefer: 'threat', risk: 0.6,
+      suit: { hold: 0.8, assault: 1.6, infiltrate: 0.4, support: 1.2, artillery: 0.6 },
+      prefs: { holder: 1.3, heavy: 1.2, isolated: 0.9 },
+      desc: 'Contrôle de zone : progresse vers le centre et les concentrations ennemies, conteste les objectifs.'
+    },
+    'CARNIFEX-MELEE': {
+      id: 'CARNIFEX-MELEE', name: 'Carnifex d\'assaut (CARNIFEX-MELEE)', aggression: 1.6, shootWeight: 0.4, chargeThreshold: 17, holdWeight: 0.2,
+      objectiveWeight: 0.9, prefer: 'threat', risk: 0.7,
+      suit: { hold: 1.0, assault: 2, infiltrate: 0.3, support: 0.5, artillery: 0 },
+      prefs: { vehicle: 1.4, monster: 1.4, holder: 1.3, heavy: 1.4 },
+      desc: 'Carnifex de corps à corps : recherche charges et combats contre véhicules, monstres et défenseurs.'
+    },
+    'CARNIFEX-GUN': {
+      id: 'CARNIFEX-GUN', name: 'Carnifex de tir (CARNIFEX-GUN)', aggression: 0.9, shootWeight: 1.9, chargeThreshold: 10, holdWeight: 0.4,
+      objectiveWeight: 0.9, prefer: 'threat', risk: 0.5,
+      suit: { hold: 1.0, assault: 1.0, infiltrate: 0.3, support: 0.8, artillery: 1.6 },
+      prefs: { vehicle: 1.5, monster: 1.5, heavy: 1.6 },
+      desc: 'Carnifex de tir : recherche lignes de vue et portées efficaces contre les cibles lourdes.'
+    },
+    'CARNIFEX-MIXED': {
+      id: 'CARNIFEX-MIXED', name: 'Carnifex polyvalent (CARNIFEX-MIXED)', aggression: 1.3, shootWeight: 1.2, chargeThreshold: 13, holdWeight: 0.3,
+      objectiveWeight: 1.0, prefer: 'threat', risk: 0.6,
+      suit: { hold: 1.0, assault: 1.7, infiltrate: 0.3, support: 0.6, artillery: 1.0 },
+      prefs: { heavy: 1.4, holder: 1.3 },
+      desc: 'Carnifex polyvalent : choisit tir ou assaut selon l\'équipement et la situation.'
+    },
+    SCREAMERKILLER: {
+      id: 'SCREAMERKILLER', name: 'Percée (SCREAMER-KILLER)', aggression: 1.8, shootWeight: 0.8, chargeThreshold: 18, holdWeight: 0.15,
+      objectiveWeight: 0.8, prefer: 'threat', risk: 0.85,
+      suit: { hold: 0.5, assault: 2, infiltrate: 0.5, support: 0.4, artillery: 0.3 },
+      prefs: { holder: 1.5, heavy: 1.3 },
+      desc: 'Percée : fonce sur le flanc ou le centre choisi, brise les lignes et les défenseurs d\'objectifs.'
+    },
+    TYRANNOFEX: {
+      id: 'TYRANNOFEX', name: 'Artillerie lourde (TYRANNOFEX)', aggression: 0.5, shootWeight: 2.4, chargeThreshold: 6, holdWeight: 0.8,
+      objectiveWeight: 0.7, prefer: 'threat', risk: 0.35,
+      suit: { hold: 0.8, assault: 0.4, infiltrate: 0.1, support: 1.0, artillery: 2 },
+      prefs: { vehicle: 1.8, monster: 1.8, heavy: 2.0, character: 1.2 },
+      desc: 'Artillerie lourde : recherche des positions de tir contre véhicules, monstres et dreadnoughts.'
+    },
+    TRYGON: {
+      id: 'TRYGON', name: 'Embuscade souterraine (TRYGON)', aggression: 1.5, shootWeight: 0.7, chargeThreshold: 16, holdWeight: 0.2,
+      objectiveWeight: 1.1, prefer: 'isolated', risk: 0.7,
+      suit: { hold: 0.8, assault: 1.8, infiltrate: 2, support: 0.3, artillery: 0 },
+      prefs: { holder: 1.4, isolated: 1.4, heavy: 1.2 },
+      desc: 'Embuscade souterraine : perce les lignes arrière, menace objectifs peu défendus et unités isolées.'
+    },
+    'NORN-EMISSARY': {
+      id: 'NORN-EMISSARY', name: 'Gardien d\'objectif (NORN-EMISSARY)', aggression: 0.8, shootWeight: 1.2, chargeThreshold: 10, holdWeight: 0.9,
+      objectiveWeight: 1.8, prefer: 'hold', risk: 0.4,
+      suit: { hold: 2, assault: 0.8, infiltrate: 0.2, support: 0.8, artillery: 0.6 },
+      prefs: { holder: 1.6, heavy: 1.2 },
+      desc: 'Gardien : progresse vers son objectif assigné, s\'y installe durablement et intercepte ce qui le menace.'
+    },
+    'NORN-ASSIMILATOR': {
+      id: 'NORN-ASSIMILATOR', name: 'Chasseur de menaces majeures (NORN-ASSIMILATOR)', aggression: 1.6, shootWeight: 0.6, chargeThreshold: 17, holdWeight: 0.2,
+      objectiveWeight: 0.8, prefer: 'threat', risk: 0.7,
+      suit: { hold: 0.5, assault: 1.8, infiltrate: 0.6, support: 0.4, artillery: 0.2 },
+      prefs: { vehicle: 1.7, monster: 1.7, heavy: 1.9, character: 1.4 },
+      desc: 'Prédateur : traque directement véhicules, monstres et personnages importants, ignore les petites proies.'
+    },
+    SWARMLORD: {
+      id: 'SWARMLORD', name: 'Commandant de la Ruche (SWARMLORD)', aggression: 1.3, shootWeight: 1.4, chargeThreshold: 14, holdWeight: 0.5,
+      objectiveWeight: 1.2, prefer: 'threat', risk: 0.55, commander: true,
+      suit: { hold: 1.0, assault: 1.6, infiltrate: 0.4, support: 1.5, artillery: 0.8 },
+      prefs: { character: 1.6, heavy: 1.4, holder: 1.3 },
+      desc: 'Commandant suprême : coordonne les groupes, concentre les attaques et intervient sur les combats décisifs.'
     }
   };
 
@@ -81,6 +209,29 @@
     var has = function (k) { return kws.indexOf(k) !== -1; };
 
     if (SPORE_NAMES.test(name) || has('spore mine')) return 'SPORE';
+    // Profils nommés par organisme (avant les génériques) — détection par nom, jamais par id.
+    if (/swarmlord/i.test(name)) return 'SWARMLORD';
+    if (/norn emissary/i.test(name)) return 'NORN-EMISSARY';
+    if (/norn assimilator/i.test(name)) return 'NORN-ASSIMILATOR';
+    if (/deathleaper/i.test(name)) return 'DEATHLEAPER';
+    if (/neurolictor/i.test(name)) return 'NEUROLICTOR';
+    if (/neurotyrant/i.test(name)) return 'NEUROTYRANT';
+    if (/maleceptor/i.test(name)) return 'MALECEPTOR';
+    if (/screamer-killer/i.test(name)) return 'SCREAMERKILLER';
+    if (/tyrannofex/i.test(name)) return 'TYRANNOFEX';
+    if (/trygon/i.test(name)) return 'TRYGON';
+    if (/zoanthrope/i.test(name)) return 'ZOANTHROPE';
+    if (/carnifex|old one eye/i.test(name)) {
+      var cRanged = (ds.weapons || []).filter(function (w) { return w.type === 'Ranged'; }).length;
+      var cMelee = (ds.weapons || []).filter(function (w) { return w.type === 'Melee'; }).length;
+      if (cRanged && !cMelee) return 'CARNIFEX-GUN';
+      if (cMelee && !cRanged) return 'CARNIFEX-MELEE';
+      return 'CARNIFEX-MIXED';
+    }
+    if (/genestealer|von ryan/i.test(name)) return 'GENESTEALER';
+    if (/^lictor/i.test(name)) return 'LICTOR';
+    if (/hormagaunt/i.test(name)) return 'HORMAGAUNT';
+    if (/termagant/i.test(name) && !/neurogaunt/i.test(name)) return 'TERMAGANT';
     if (has('fly') || /harpy|hive crone|winged|harridan|tyrannocyte/i.test(name)) return 'FLYER';
     if (SUPPORT_NAMES.test(name)) return 'SUPPORT';
     if (has('synapse')) return 'SYNAPSE';
@@ -129,6 +280,261 @@
     return best ? { item: best, dist: bestD } : null;
   }
 
+  function profSuit(prof) {
+    if (prof && prof.suit) return prof.suit;
+    var table = {
+      SWARM: { hold: 0.8, assault: 2, infiltrate: 0.6, support: 0.3, artillery: 0 },
+      GUN: { hold: 1.2, assault: 0.5, infiltrate: 0.3, support: 0.8, artillery: 1.6 },
+      SYNAPSE: { hold: 1.0, assault: 0.5, infiltrate: 0.2, support: 2, artillery: 1.0 },
+      MONSTER: { hold: 1.0, assault: 1.8, infiltrate: 0.4, support: 0.5, artillery: 0.6 },
+      FLYER: { hold: 0.7, assault: 1.2, infiltrate: 1.6, support: 0.4, artillery: 0.8 },
+      SPORE: { hold: 0.2, assault: 1.0, infiltrate: 0.5, support: 0.2, artillery: 0 },
+      AMBUSH: { hold: 0.4, assault: 1.4, infiltrate: 2, support: 0.3, artillery: 0 },
+      SUPPORT: { hold: 1.4, assault: 0.4, infiltrate: 0.2, support: 1.8, artillery: 1.0 }
+    };
+    return table[prof && prof.id] || { hold: 1, assault: 1, infiltrate: 0.5, support: 0.5, artillery: 0.5 };
+  }
+  function profRisk(prof) {
+    return prof && isFinite(Number(prof.risk)) ? Number(prof.risk) : 0.5;
+  }
+  /** Facteur de préférence de cible du profil (personnages, lourds, détenteurs d'objectif, apprentissage observé…). */
+  function prefFactor(prof, e) {
+    if (!prof || !prof.prefs || !e) return 1;
+    var f = 1;
+    var prefs = prof.prefs;
+    if (e.isCharacter && prefs.character) f *= prefs.character;
+    if (e.isSupport && prefs.support) f *= prefs.support;
+    if (e.isMonster && prefs.monster) f *= prefs.monster;
+    if (e.isVehicle && prefs.vehicle) f *= prefs.vehicle;
+    if (e.heavy && prefs.heavy) f *= prefs.heavy;
+    if (e.objectiveHolder && prefs.holder) f *= prefs.holder;
+    if (prefs.isolated && (e.isolated || (e.distToFriends || 0) > 9)) f *= prefs.isolated;
+    if (e.learned) f *= 1 + Math.min(0.4, Number(e.learned) * 0.08);
+    return Math.min(2.4, Math.max(0.5, f));
+  }
+
+  /**
+   * Niveau 1 — plan stratégique collectif de la Ruche.
+   * world : { units:[{id,side,profile,x,y,wounds,models,value,isSynapse}], objectives:[{id,name,x,y,holder,smNear,tyrNear,smNearest,accessible}],
+   *           reserves:[{datasheetId,profile,round}], difficulty, round, roundsTotal, previous:{unitId:{objectiveId}} }
+   * Renvoie { objectives (état/valeur/emplacements assignés), assignments, groups, reserves, planName, depth, hasSwarmlord }.
+   * Déterministe : mêmes entrées → même plan (tri stable sur unitId/objectiveId).
+   */
+  function planHive(world) {
+    var w = world || {};
+    var diff = String(w.difficulty || 'normal');
+    var depth = diff === 'easy' ? 0 : (diff === 'hard' ? 2 : (diff === 'implacable' ? 3 : 1));
+    var tyrUnits = (w.units || []).filter(function (u) { return u.side === 'TYR'; });
+    var smUnits = (w.units || []).filter(function (u) { return u.side === 'SM'; });
+    var roundsTotal = Math.max(1, Number(w.roundsTotal) || 5);
+    var round = Math.max(1, Number(w.round) || 1);
+    var roundsLeft = Math.max(1, roundsTotal - round + 1);
+    var hasCommander = tyrUnits.some(function (u) { var p = PROFILES[u.profile]; return !!(p && p.commander); });
+    var objectives = (w.objectives || []).map(function (o) {
+      var smNear = Math.max(0, Number(o.smNear) || 0);
+      var tyrNear = Math.max(0, Number(o.tyrNear) || 0);
+      var state;
+      if (o.accessible === false) state = 'inaccessible';
+      else if (o.holder === 'TYR') state = smNear > 0 ? 'contested' : 'tyr';
+      else if (o.holder === 'SM') state = tyrNear > 0 ? 'contested' : 'sm';
+      else state = 'neutral';
+      var threatened = state === 'tyr' && isFinite(Number(o.smNearest)) && Number(o.smNearest) <= 12;
+      var value = 5 * roundsLeft * (state === 'neutral' ? 1.15 : (state === 'contested' ? 1.25 : (state === 'sm' ? 1.2 : 0.7)));
+      if (state === 'neutral' && smNear === 0 && tyrNear === 0) value *= 1.1;
+      if (state === 'inaccessible') value = 0;
+      var slots = 0;
+      if (state === 'inaccessible') slots = 0;
+      else if (state === 'tyr') slots = threatened ? 2 : 1;
+      else slots = smNear >= 6 ? 3 : 2;
+      if (depth >= 3 && (state === 'contested' || state === 'sm')) slots += 1; // Ruche implacable : effort combiné supplémentaire
+      if (depth === 0) slots = Math.min(slots, 1);
+      return { id: o.id, name: o.name, x: o.x, y: o.y, state: state, value: Math.round(value * 10) / 10, slots: slots, assigned: [], smNear: smNear, tyrNear: tyrNear };
+    });
+    var objById = {};
+    objectives.forEach(function (o) { objById[o.id] = o; });
+    function suitability(prof, ob) {
+      var s = profSuit(prof);
+      if (ob.state === 'tyr') return (s.hold || 0) * 1.3 + (s.support || 0) * 0.3;
+      if ((s.infiltrate || 0) >= 1.8) return (s.infiltrate || 0) * 0.9 + (s.assault || 0) * 0.5;
+      return Math.max(s.assault || 0, s.hold || 0, s.artillery || 0) * 0.9 + (s.infiltrate || 0) * 0.35;
+    }
+    var previous = (w.previous && typeof w.previous === 'object') ? w.previous : {};
+    var pairs = [];
+    tyrUnits.forEach(function (u) {
+      var prof = PROFILES[u.profile] || PROFILES.SWARM;
+      objectives.forEach(function (ob) {
+        if (ob.slots <= 0) return;
+        var d = dist(u, ob);
+        var score = suitability(prof, ob) * (2.2 - Math.min(2, d / 18)) + ob.value / 25 - d * 0.012;
+        if (depth === 0 && d > 12) score -= 2.5;
+        if (depth >= 1 && previous[u.id] && previous[u.id].objectiveId === ob.id) score *= 1.3; // mémoire tactique
+        if (tyrUnits.some(function (x) { return x.profile === 'SWARMLORD'; })) score += 0.05; // coordination du Swarmlord uniquement
+        pairs.push({ unitId: u.id, objectiveId: ob.id, score: score, dist: d });
+      });
+    });
+    pairs.sort(function (a, b) {
+      return (b.score - a.score) || (a.dist - b.dist) || String(a.unitId).localeCompare(String(b.unitId)) || String(a.objectiveId).localeCompare(String(b.objectiveId));
+    });
+    var assignments = {};
+    pairs.forEach(function (pr) {
+      if (assignments[pr.unitId]) return;
+      var ob = objById[pr.objectiveId];
+      if (!ob || ob.assigned.length >= ob.slots) return;
+      var u2 = tyrUnits.find(function (x) { return x.id === pr.unitId; });
+      var prof2 = PROFILES[u2.profile] || PROFILES.SWARM;
+      var suit2 = profSuit(prof2);
+      var intent = ob.state === 'tyr' ? 'guard' : ((suit2.infiltrate || 0) >= 1.8 ? 'ambush' : 'objective');
+      assignments[pr.unitId] = { intent: intent, objectiveId: ob.id, group: null, reason: 'Objectif ' + ob.name + ' (' + ob.state + ', valeur ' + ob.value + ')' };
+      ob.assigned.push(pr.unitId);
+    });
+    function priorityEnemyFor(u, prof) {
+      var best = null, bestScore = -Infinity;
+      smUnits.forEach(function (e) {
+        var sc = (e.value || 1) * prefFactor(prof, e) / (1 + dist(u, e) * 0.15);
+        if (w.secondaryObjective && w.secondaryObjective.kind === 'kill-character' && e.isCharacter) sc *= 1.5;
+        if (sc > bestScore) { bestScore = sc; best = e; }
+      });
+      return best;
+    }
+    tyrUnits.forEach(function (u) {
+      if (assignments[u.id]) return;
+      var prof = PROFILES[u.profile] || PROFILES.SWARM;
+      var s = profSuit(prof);
+      var synapseAlly = null;
+      tyrUnits.forEach(function (a) {
+        if (a.id !== u.id && a.isSynapse && (!synapseAlly || dist(u, a) < dist(u, synapseAlly))) synapseAlly = a;
+      });
+      if (prof.stayNearAllies || (s.support || 0) >= 1.8) {
+        assignments[u.id] = { intent: 'support-synapse', targetId: synapseAlly ? synapseAlly.id : null, group: null, reason: synapseAlly ? 'Ralliement synaptique' : 'Soutien du groupe' };
+      } else if ((s.artillery || 0) >= 1.6) {
+        var te = priorityEnemyFor(u, prof);
+        assignments[u.id] = { intent: 'shoot-position', targetId: te ? te.id : null, group: null, reason: te ? 'Position de tir contre ' + te.name : 'Recherche de ligne de vue' };
+      } else if ((s.infiltrate || 0) >= 1.8) {
+        var ie = priorityEnemyFor(u, prof);
+        assignments[u.id] = { intent: 'ambush', targetId: ie ? ie.id : null, group: null, reason: ie ? 'Contournement vers ' + ie.name : 'Embuscade latérale' };
+      } else {
+        var ae = priorityEnemyFor(u, prof);
+        assignments[u.id] = { intent: 'assault', targetId: ae ? ae.id : null, group: null, reason: ae ? 'Assaut sur ' + ae.name : 'Progression vers l\'ennemi' };
+      }
+    });
+    function groupOf(u) {
+      var a = assignments[u.id];
+      if (!a) return 'soutien';
+      if (a.intent === 'ambush') return 'infiltration';
+      if (a.intent === 'guard') return 'défense';
+      if (a.intent === 'support-synapse' || a.intent === 'shoot-position') return 'soutien';
+      return 'assaut';
+    }
+    var groupsMap = {};
+    tyrUnits.forEach(function (u) {
+      var g = groupOf(u);
+      (groupsMap[g] = groupsMap[g] || []).push(u.id);
+      assignments[u.id].group = g;
+    });
+    var groups = Object.keys(groupsMap).map(function (g) {
+      var objCounts = {};
+      groupsMap[g].forEach(function (uid) { var oid = assignments[uid].objectiveId; if (oid) objCounts[oid] = (objCounts[oid] || 0) + 1; });
+      var bestObj = null, bestN = 0;
+      Object.keys(objCounts).forEach(function (oid) { if (objCounts[oid] > bestN) { bestN = objCounts[oid]; bestObj = oid; } });
+      return { id: g, unitIds: groupsMap[g], objectiveId: bestObj };
+    });
+    // Objectif secondaire de mission (optionnel, données missions) : tenir N objectifs.
+    var secondary = w.secondaryObjective || null;
+    if (secondary && secondary.kind === 'hold-count') {
+      objectives.forEach(function (o) { o.value = Math.round(o.value * 1.3 * 10) / 10; });
+    }
+    var planName = 'Progression générale';
+    if (objectives.some(function (o) { return o.state === 'contested' && o.assigned.length; })) planName = 'Contester les objectifs disputés';
+    else if (objectives.some(function (o) { return o.state === 'sm' && o.assigned.length; })) planName = 'Prise rapide des objectifs';
+    else if (objectives.some(function (o) { return o.state === 'tyr' && o.assigned.length; })) planName = 'Consolider les objectifs tenus';
+    if (hasCommander && depth >= 2) planName = 'Coordination du Swarmlord — ' + planName;
+    var reserves = (w.reserves || []).map(function (r) {
+      var best = null, bestScore = -Infinity;
+      objectives.forEach(function (o) {
+        if (o.state === 'inaccessible') return;
+        var sc = o.value - o.tyrNear * 2;
+        if (sc > bestScore) { bestScore = sc; best = o; }
+      });
+      return { datasheetId: r.datasheetId, profile: r.profile, round: r.round, objectiveId: best ? best.id : null };
+    });
+    return { objectives: objectives, assignments: assignments, groups: groups, reserves: reserves, planName: planName, depth: depth, hasSwarmlord: hasCommander };
+  }
+
+  /** Destinations tactiques candidates pour decide() (score de préférence, faisabilité vérifiée ensuite). */
+  function destinationCandidates(w, prof) {
+    var out = [];
+    var u = w.unit;
+    function addDest(x, y, label, bonus) { if (isFinite(x) && isFinite(y)) out.push({ x: x, y: y, label: label, score: bonus }); }
+    var intent = w.intent || null;
+    var objectives = w.objectives || [];
+    function findObjective(id) { return objectives.find(function (o) { return o.id === id; }) || null; }
+    if (intent && intent.objectiveId) {
+      var io = findObjective(intent.objectiveId);
+      if (io) addDest(io.x, io.y, 'objectif ' + io.name, 2.2 + Math.min(1, (io.value || 5) / 25));
+    }
+    if (intent && intent.targetId && intent.intent !== 'support-synapse') {
+      var ie = (w.enemies || []).find(function (e) { return e.id === intent.targetId; });
+      if (ie) addDest(ie.x, ie.y, 'cible ' + (ie.name || 'prioritaire'), 1.7);
+    }
+    if (intent && (intent.intent === 'support-synapse' || intent.intent === 'guard') && w.synapseAnchor) {
+      addDest(w.synapseAnchor.x, w.synapseAnchor.y, 'ralliement synaptique', 1.7);
+    }
+    var bestObj = null, bestObjScore = -Infinity;
+    objectives.forEach(function (o) {
+      if (o.state === 'inaccessible') return;
+      var sc = (o.value || 5) / (1 + dist(u, o) * 0.4);
+      if (sc > bestObjScore) { bestObjScore = sc; bestObj = o; }
+    });
+    if (bestObj) addDest(bestObj.x, bestObj.y, 'objectif ' + bestObj.name, 1.2 + Math.min(1, (bestObj.value || 5) / 25));
+    if (prof.shootWeight >= 1.4 && w.enemies && w.enemies.length && Number(w.maxRange) > 0) {
+      var bt = null, bs = -Infinity;
+      w.enemies.forEach(function (e) {
+        var sc2 = (e.value || 1) * prefFactor(prof, e);
+        if (sc2 > bs) { bs = sc2; bt = e; }
+      });
+      if (bt) {
+        var baseDist = Math.max(4, Number(w.maxRange) * 0.8);
+        var baseAng = Math.atan2(u.y - bt.y, u.x - bt.x);
+        var twLim = (w.table && Number(w.table.w)) || 44;
+        var thLim = (w.table && Number(w.table.h)) || 30;
+        [-0.6, 0, 0.6, 1.2].forEach(function (off) {
+          var px = Math.max(0.5, Math.min(twLim - 0.5, bt.x + Math.cos(baseAng + off) * baseDist));
+          var py = Math.max(0.5, Math.min(thLim - 0.5, bt.y + Math.sin(baseAng + off) * baseDist));
+          var los = Terrain.lineOfSight({ x: px, y: py }, { x: bt.x, y: bt.y }, w.terrain || [], {});
+          addDest(px, py, 'position de tir sur ' + (bt.name || 'cible'), los.visible ? 1.9 : 0.7);
+        });
+      }
+    }
+    var suitNow = profSuit(prof);
+    if ((suitNow.infiltrate || 0) >= 1.4) {
+      var bestPiece = null, bestPieceDist = Infinity;
+      (w.terrain || []).forEach(function (p) {
+        var pd = dist(u, p);
+        if (pd < bestPieceDist) { bestPieceDist = pd; bestPiece = p; }
+      });
+      if (bestPiece) {
+        // Bord de la pièce le plus proche, repoussé légèrement vers l'unité (jamais le centre bloquant).
+        var phw = (Number(bestPiece.w) || 2) / 2, phh = (Number(bestPiece.h) || 2) / 2;
+        var ex = Math.max(bestPiece.cx - phw, Math.min(bestPiece.cx + phw, u.x));
+        var ey = Math.max(bestPiece.cy - phh, Math.min(bestPiece.cy + phh, u.y));
+        var edx = u.x - ex, edy = u.y - ey;
+        var edl = Math.hypot(edx, edy) || 1;
+        addDest(ex + edx / edl * 0.6, ey + edy / edl * 0.6, 'position d\'embuscade', 1.3);
+      }
+    }
+    if (prof.stayNearAllies && w.synapseAnchor) addDest(w.synapseAnchor.x, w.synapseAnchor.y, 'cohésion synaptique', 1.1);
+    return out;
+  }
+  function destDanger(w, dest) {
+    var danger = 0;
+    var sorted = (w.enemies || []).slice().sort(function (a, b) { return dist(dest, a) - dist(dest, b); }).slice(0, 6);
+    sorted.forEach(function (e) {
+      if (!(Number(e.range) > 0)) return;
+      if (dist(dest, e) <= Number(e.range) && Terrain.lineOfSight(dest, e, w.terrain || [], {}).visible) danger += Math.min(2, (e.value || 1) / 60);
+    });
+    return danger;
+  }
+
   /**
    * Choisit l'action d'une unité tyranide.
    * @param {object} w monde partiellement connu :
@@ -155,7 +561,7 @@
       for (var i = 0; i < w.enemies.length; i += 1) {
         var e = w.enemies[i];
         if (!e.hasLoS || !e.inRange) continue;
-        var score = prof.shootWeight * (1 + (1 - Math.min(1, (e.wounds || 1) / 10)));
+        var score = prof.shootWeight * (1 + (1 - Math.min(1, (e.wounds || 1) / 10))) * prefFactor(prof, e);
         if (prof.prefer === 'threat') score *= (1 + (e.value || 1) / 10);
         if (e.inCover) score *= 0.9;
         cands.push({ kind: 'shoot', targetId: e.id, score: score * diffMul, reason: 'Cible visible à portée (' + (e.dist !== undefined ? e.dist.toFixed(1) : '?') + '", valeur ' + (e.value || 0) + ').' });
@@ -170,7 +576,7 @@
         if (d <= 1.5 || d > 12) continue; // trop proche (déjà engagé) ou trop loin
         var chance = chargeChance(d);
         var weakFactor = 1 + Math.max(0, 1 - Math.min(1, (ce.wounds || 4) / 12));
-        var cscore = prof.aggression * (0.4 + 0.6 * chance) * weakFactor * synapseBonus;
+        var cscore = prof.aggression * (0.4 + 0.6 * chance) * weakFactor * synapseBonus * prefFactor(prof, ce);
         if (prof.prefer === 'isolated' && (ce.distToFriends || 0) > 9) cscore *= 1.5;
         if (prof.prefer === 'threat') cscore *= (1 + (ce.value || 1) / 8);
         if (prof.prefer === 'nearest') cscore *= 1.2;
@@ -212,6 +618,40 @@
       }
     }
 
+    // Destination tactique proactive (objectif assigné, position de tir, ralliement…) :
+    // une unité hors de portée doit toujours pouvoir choisir un déplacement avec intention.
+    if (!chargeOnly) {
+      var destCands = destinationCandidates(w, prof);
+      destCands.sort(function (a, b) { return b.score - a.score; });
+      var testedDests = 0;
+      for (var di = 0; di < destCands.length && testedDests < 4; di += 1) {
+        var dc = destCands[di];
+        if (dist(w.unit, dc) < 1) continue;
+        if (!prof.flying) {
+          var insideDest = Terrain.insideTerrain(dc, w.terrain || []);
+          if (insideDest && (Terrain.TYPES[insideDest.type] || {}).blocksMovement) continue; // destination dans un obstacle bloquant
+        }
+        testedDests += 1;
+        var danger = destDanger(w, dc);
+        var adjScore = dc.score - danger * (1.2 - profRisk(prof));
+        var routed = pathToward(w.unit, dc, w.table, w.terrain || [], { flying: prof.flying, blockedPoints: w.blockedPoints || [] });
+        if (!routed.length && Terrain.movementBlocked(w.unit, dc, w.terrain || [], { flying: prof.flying }).blocked) continue; // A* introuvable ≠ libre
+        var pathLen = 0;
+        var prevPoint = w.unit;
+        var routePoints = routed.length ? routed.concat([dc]) : [dc];
+        routePoints.forEach(function (rp) { pathLen += dist(prevPoint, rp); prevPoint = rp; });
+        if (pathLen > move + 6 && dist(w.unit, dc) > move) continue; // trop loin même avec une avance
+        cands.push({
+          kind: 'move-intent', dest: { x: dc.x, y: dc.y }, destLabel: dc.label,
+          intent: w.intent ? (w.intent.intent || null) : null,
+          group: w.intent ? (w.intent.group || null) : null,
+          score: adjScore * diffMul,
+          reason: 'Destination tactique : ' + dc.label + ' (score ' + adjScore.toFixed(2) + ', danger estimé ' + danger.toFixed(2) + ').'
+        });
+        break; // seule la meilleure destination faisable est proposée
+      }
+    }
+
     // Tenir position (tir pur / appui) — holdWeight fini par profil, jamais NaN.
     var holdBase = isFinite(Number(prof.holdWeight)) ? Number(prof.holdWeight) : 0.3;
     cands.push({ kind: 'hold', score: (holdBase + (w.canShoot ? 0.1 : 0)) * (diff === 'easy' ? 1.1 : 1), reason: 'Position conservée (tir/appui).' });
@@ -227,6 +667,7 @@
     }
     best.profile = prof.id;
     best.difficulty = diff;
+    best.intent = w.intent ? { kind: w.intent.intent || null, objectiveId: w.intent.objectiveId || null, targetId: w.intent.targetId || null, group: w.intent.group || null } : null;
     best.candidates = cands.slice(0, 3).map(function (c) { return { kind: c.kind, score: Math.round(c.score * 100) / 100, reason: c.reason }; });
     return best;
   }
@@ -247,7 +688,24 @@
     if (!blocked.blocked && !extraAt(to)) return [];
     var path = Terrain.findPath(from, to, table, terrain, { flying: o.flying, cell: o.cell || 1, blockedPoints: extra });
     if (!path || !path.length) return [];
-    return Terrain.simplifyPath(path);
+    var simplified = Terrain.simplifyPath(path);
+    // La simplification peut couper les coins dans un cercle bloqué (allié) : si un segment
+    // simplifié traverse un point bloqué, conserver le chemin grille non simplifié.
+    function segmentHitsBlocked(p1, p2) {
+      var len = dist(p1, p2);
+      var steps = Math.max(1, Math.ceil(len / 0.5));
+      for (var si = 1; si < steps; si += 1) {
+        var tt = si / steps;
+        if (extraAt({ x: p1.x + (p2.x - p1.x) * tt, y: p1.y + (p2.y - p1.y) * tt })) return true;
+      }
+      return false;
+    }
+    var prev = from;
+    for (var pi = 0; pi < simplified.length; pi += 1) {
+      if (segmentHitsBlocked(prev, simplified[pi])) return path;
+      prev = simplified[pi];
+    }
+    return simplified;
   }
 
   /** Score de menace d'une cible (utilisé pour le choix des objectifs). */
@@ -266,6 +724,7 @@
     profileFor: profileFor,
     chargeChance: chargeChance,
     decide: decide,
+    planHive: planHive,
     pathToward: pathToward,
     threatOf: threatOf
   };
